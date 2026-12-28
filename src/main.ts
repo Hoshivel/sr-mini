@@ -67,6 +67,7 @@ function createSvgIcon(paths: string[], viewBox = "0 0 24 24"): SVGSVGElement {
       p.setAttribute("stroke-width", "2.4");
       p.setAttribute("stroke-linecap", "round");
     }
+    svg.appendChild(p);
   }
   return svg;
 }
@@ -353,7 +354,9 @@ class SrMiniApp {
           this.updateHud();
         }
       } else if (key === "r") {
-        this.restartCurrent();
+        if (this.overlayMode === "none" || this.overlayMode === "victory" || this.overlayMode === "defeat") {
+          this.restartCurrent();
+        }
       } else if (key === "m") {
         this.sound.muted = !this.sound.muted;
         this.save.muted = this.sound.muted;
@@ -374,6 +377,7 @@ class SrMiniApp {
 
   private startPuzzleStage(index: number): void {
     const safeIdx = Math.max(0, Math.min(STAGES.length - 1, index));
+    this.renderer.reset();
     this.state = createStateFromStage(STAGES[safeIdx], { mode: "puzzle" });
     this.selectedElement = safeIdx === 1 || safeIdx === 6 ? "frost" : safeIdx === 2 ? "vine" : safeIdx === 4 ? "wall" : "flame";
     this.overlayMode = "none";
@@ -381,10 +385,11 @@ class SrMiniApp {
     this.renderOverlay();
   }
 
-  private startEndless(wave = 1): void {
-    if (wave === 1) {
+  private startEndless(wave = 1, reseed = true): void {
+    if (wave === 1 && reseed) {
       this.endlessSeed = (this.endlessSeed + 7919) >>> 0;
     }
+    this.renderer.reset();
     const def = createEndlessStage(wave, this.endlessSeed);
     this.state = createStateFromStage(def, { mode: "endless", wave, seed: this.endlessSeed });
     this.selectedElement = "flame";
@@ -395,7 +400,7 @@ class SrMiniApp {
 
   private restartCurrent(): void {
     if (this.state.mode === "endless") {
-      this.startEndless(this.state.wave);
+      this.startEndless(this.state.wave, false);
     } else {
       this.startPuzzleStage(this.state.stageIndex);
     }

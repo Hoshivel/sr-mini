@@ -168,19 +168,42 @@ export class BoardRenderer {
     return this.metrics;
   }
 
+  public reset(): void {
+    this.particles = [];
+    this.popups = [];
+    this.arcs = [];
+    this.unitAnims.clear();
+    this.shakeMag = 0;
+    this.hitStop = 0;
+  }
+
   public screenToTile(clientX: number, clientY: number, state: GameState): Pos | null {
     const rect = this.canvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
-    const { originX, originY, tileW, tileH } = this.metrics;
+    const { originX, originY, tileW, tileH, scale } = this.metrics;
     const gx = Math.floor((x - originX) / tileW);
-    const gy = Math.floor((y - originY) / tileH);
-    if (gx < 0 || gy < 0 || gx >= state.cols || gy >= state.rows) return null;
-    return { x: gx, y: gy };
+    if (gx < 0 || gx >= state.cols) return null;
+
+    // Check tiles front-to-back accounting for elevation lift.
+    for (let gy = state.rows - 1; gy >= 0; gy -= 1) {
+      const t = tileAt(state, gx, gy);
+      const lift = (t?.elevation ?? 0) * 10 * scale;
+      const top = originY + gy * tileH - lift;
+      const bottom = originY + (gy + 1) * tileH - lift;
+      if (y >= top && y < bottom) {
+        return { x: gx, y: gy };
+      }
+    }
+
+    const fallbackY = Math.floor((y - originY) / tileH);
+    if (fallbackY < 0 || fallbackY >= state.rows) return null;
+    return { x: gx, y: fallbackY };
   }
 
-  private tileCenter(pos: Pos, elev = 0): { cx: number; cy: number } {
+  private tileCenter(state: GameState, pos: Pos): { cx: number; cy: number } {
     const { originX, originY, tileW, tileH, scale } = this.metrics;
+    const elev = tileAt(state, pos.x, pos.y)?.elevation ?? 0;
     return {
       cx: originX + (pos.x + 0.5) * tileW,
       cy: originY + (pos.y + 0.5) * tileH - elev * 10 * scale,
@@ -191,8 +214,8 @@ export class BoardRenderer {
     const { scale } = this.metrics;
     for (const ev of events) {
       if (ev.type === "cast") {
-        const from = this.tileCenter(ev.from);
-        const to = this.tileCenter(ev.to);
+        const from = this.tileCenter(state, ev.from);
+        const to = this.tileCenter(state, ev.to);
         this.arcs.push({
           fromX: from.cx,
           fromY: from.cy - 24 * scale,
@@ -204,7 +227,7 @@ export class BoardRenderer {
         });
         this.spawnBurst(to.cx, to.cy, ELEMENT_COLORS[ev.element], 8, 95 * scale);
       } else if (ev.type === "terrain") {
-        const c = this.tileCenter(ev.pos);
+        const c = this.tileCenter(state, ev.pos);
         if (ev.reason === "burn") {
           this.spawnBurst(c.cx, c.cy, "#fb923c", 11, 120 * scale);
           this.spawnBurst(c.cx, c.cy, "#fde047", 5, 85 * scale);
@@ -231,7 +254,7 @@ export class BoardRenderer {
           this.spawnBurst(c.cx, c.cy, "#4ade80", 7, 70 * scale);
         }
       } else if (ev.type === "status") {
-        const c = this.tileCenter(ev.pos);
+        const c = this.tileCenter(state, ev.pos);
         if (ev.status === "freeze") {
           this.spawnRing(c.cx, c.cy, "#7dd3fc", 34 * scale);
           this.pushPopup(c.cx, c.cy - 44 * scale, msgs.popups.freeze, "#bae6fd", 1.05);
@@ -241,7 +264,7 @@ export class BoardRenderer {
           this.pushPopup(c.cx, c.cy - 36 * scale, msgs.popups.root, "#4ade80", 0.85);
         }
       } else if (ev.type === "damage") {
-        const c = this.tileCenter(ev.pos);
+        const c = this.tileCenter(state, ev.pos);
         const color =
           ev.source === "fire" || ev.source === "burst"
             ? "#fb923c"
@@ -268,8 +291,8 @@ export class BoardRenderer {
           this.pushPopup(c.cx, c.cy - 48 * scale, msgs.popups.shatter, "#bae6fd", 1.05);
         }
       } else if (ev.type === "push") {
-        const from = this.tileCenter(ev.from);
-        const to = this.tileCenter(ev.to);
+        const from = this.tileCenter(state, ev.from);
+        const to = this.tileCenter(state, ev.to);
         const anim = this.ensureUnitAnim(ev.unitId);
         anim.offsetX += from.cx - to.cx;
         anim.offsetY += from.cy - to.cy;
@@ -280,20 +303,19 @@ export class BoardRenderer {
           this.hitStop = Math.max(this.hitStop, 0.06);
         }
       } else if (ev.type === "move") {
-        const from = this.tileCenter(ev.from);
-        const to = this.tileCenter(ev.to);
+        const from = this.tileCenter(state, ev.from);
+        const to = this.tileCenter(state, ev.to);
         const anim = this.ensureUnitAnim(ev.unitId);
         anim.offsetX += from.cx - to.cx;
         anim.offsetY += from.cy - to.cy;
       } else if (ev.type === "ko") {
-        const c = this.tileCenter(ev.pos);
+        const c = this.tileCenter(state, ev.pos);
         this.pushPopup(c.cx, c.cy - 54 * scale, msgs.popups.ko, "#fef08a", 1.25);
         this.spawnBurst(c.cx, c.cy - 10 * scale, ev.cause === "void" ? "#c084fc" : "#fef08a", 16, 170 * scale);
         this.shakeMag = Math.max(this.shakeMag, 7.5);
-        void state;
       } else if (ev.type === "attack") {
-        const from = this.tileCenter(ev.from);
-        const to = this.tileCenter(ev.to);
+        const from = this.tileCenter(state, ev.from);
+        const to = this.tileCenter(state, ev.to);
         if (ev.ranged) {
           this.arcs.push({
             fromX: from.cx,
@@ -311,7 +333,7 @@ export class BoardRenderer {
         }
         this.shakeMag = Math.max(this.shakeMag, 6);
       } else if (ev.type === "blocked") {
-        const c = this.tileCenter(ev.blocker);
+        const c = this.tileCenter(state, ev.blocker);
         this.spawnBurst(c.cx, c.cy - 16 * scale, "#e2e8f0", 8, 95 * scale);
         this.pushPopup(c.cx, c.cy - 40 * scale, msgs.popups.blocked, "#e2e8f0", 0.92);
       }
@@ -535,9 +557,7 @@ export class BoardRenderer {
       .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.kind === "player" ? 1 : -1));
 
     for (const unit of aliveUnits) {
-      const t = tileAt(state, unit.x, unit.y);
-      const elev = t?.elevation ?? 0;
-      const c = this.tileCenter({ x: unit.x, y: unit.y }, elev);
+      const c = this.tileCenter(state, { x: unit.x, y: unit.y });
       const anim = this.unitAnims.get(unit.id);
       drawStickman({
         ctx,
@@ -560,8 +580,8 @@ export class BoardRenderer {
     if (!selectedElement && hoverTile && stepSet.has(`${hoverTile.x},${hoverTile.y}`)) {
       const player = getPlayer(state);
       if (player) {
-        const from = this.tileCenter({ x: player.x, y: player.y });
-        const to = this.tileCenter(hoverTile);
+        const from = this.tileCenter(state, { x: player.x, y: player.y });
+        const to = this.tileCenter(state, hoverTile);
         ctx.save();
         ctx.strokeStyle = "#38bdf8";
         ctx.lineWidth = 3 * m.scale;
@@ -916,11 +936,11 @@ export class BoardRenderer {
     for (const u of state.units) {
       if (u.hp <= 0 || u.kind === "player") continue;
       if (u.intent.kind === "ranged" && u.intent.targetX !== undefined && u.intent.targetY !== undefined) {
-        const from = this.tileCenter({ x: u.x, y: u.y });
+        const from = this.tileCenter(state, { x: u.x, y: u.y });
         const previewBlock = preview?.blockedArchers.find((b) => b.unitId === u.id);
         const to = previewBlock
-          ? this.tileCenter(previewBlock.blocker)
-          : this.tileCenter({ x: u.intent.targetX, y: u.intent.targetY });
+          ? this.tileCenter(state, previewBlock.blocker)
+          : this.tileCenter(state, { x: u.intent.targetX, y: u.intent.targetY });
 
         ctx.save();
         ctx.strokeStyle = newlyBlocked.has(u.id) ? "rgba(226, 232, 240, 0.85)" : "rgba(232, 121, 249, 0.85)";
@@ -937,8 +957,8 @@ export class BoardRenderer {
         }
         ctx.restore();
       } else if (u.intent.kind === "blocked" && u.intent.blockerX !== undefined && u.intent.blockerY !== undefined) {
-        const from = this.tileCenter({ x: u.x, y: u.y });
-        const block = this.tileCenter({ x: u.intent.blockerX, y: u.intent.blockerY });
+        const from = this.tileCenter(state, { x: u.x, y: u.y });
+        const block = this.tileCenter(state, { x: u.intent.blockerX, y: u.intent.blockerY });
         ctx.save();
         ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
         ctx.lineWidth = 2.2 * m.scale;
@@ -978,8 +998,8 @@ export class BoardRenderer {
     msgs: Messages,
   ): void {
     for (const kb of preview.knockbacks) {
-      const from = this.tileCenter(kb.from);
-      const to = this.tileCenter(kb.to);
+      const from = this.tileCenter(state, kb.from);
+      const to = this.tileCenter(state, kb.to);
       const color = kb.voidKo ? "#c084fc" : kb.slammed ? "#fde047" : "#38bdf8";
 
       ctx.save();
@@ -1012,7 +1032,6 @@ export class BoardRenderer {
         this.drawPreviewPill(ctx, to.cx, to.cy - 28 * m.scale, "VOID KO!", "#e9d5ff", "#3b0764", m.scale);
       }
       ctx.restore();
-      void state;
     }
   }
 
@@ -1026,7 +1045,7 @@ export class BoardRenderer {
     for (const impact of preview.unitImpacts) {
       const unit = state.units.find((u) => u.id === impact.unitId);
       if (!unit) continue;
-      const c = this.tileCenter({ x: unit.x, y: unit.y });
+      const c = this.tileCenter(state, { x: unit.x, y: unit.y });
       const label = impact.ko
         ? msgs.popups.ko
         : impact.damage > 0

@@ -27,14 +27,42 @@ if (!fs.existsSync(itchZipPath) || fs.statSync(itchZipPath).size === 0) {
   const zipBuf = fs.readFileSync(itchZipPath);
   if (zipBuf.readUInt32LE(0) !== 0x04034b50) {
     errors.push("dist-itch/sr-mini-itch.zip is not a valid ZIP archive");
+  } else {
+    const entries = listZipEntries(zipBuf);
+    if (!entries.includes("index.html")) {
+      errors.push("dist-itch/sr-mini-itch.zip is missing index.html");
+    }
+    if (entries.some((name) => name === "sw.js" || name.endsWith("/sw.js"))) {
+      errors.push("dist-itch/sr-mini-itch.zip must not bundle sw.js");
+    }
   }
-  const zipAscii = zipBuf.toString("latin1");
-  if (!zipAscii.includes("index.html")) {
-    errors.push("dist-itch/sr-mini-itch.zip is missing index.html");
+}
+
+function listZipEntries(buf) {
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minOffset; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
   }
-  if (zipAscii.includes("sw.js")) {
-    errors.push("dist-itch/sr-mini-itch.zip must not bundle sw.js");
+  if (eocdOffset < 0) return [];
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  let ptr = buf.readUInt32LE(eocdOffset + 16);
+  const names = [];
+  for (let i = 0; i < totalEntries && ptr + 46 <= buf.length; i += 1) {
+    if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
+    const nameLen = buf.readUInt16LE(ptr + 28);
+    const extraLen = buf.readUInt16LE(ptr + 30);
+    const commentLen = buf.readUInt16LE(ptr + 32);
+    const nameStart = ptr + 46;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > buf.length) break;
+    names.push(buf.toString("utf8", nameStart, nameEnd));
+    ptr = nameEnd + extraLen + commentLen;
   }
+  return names;
 }
 
 // Verify every precache entry in sw.js exists on disk.
