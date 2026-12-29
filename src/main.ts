@@ -19,6 +19,7 @@ import {
 import type { Locale, Messages } from "./i18n/messages.ts";
 import { SoundEngine } from "./render/audio.ts";
 import { BoardRenderer } from "./render/renderer.ts";
+import { buildDemoUrl, buildOfficialPlayUrl } from "./ui/links.ts";
 import { loadSave, persistSave } from "./ui/storage.ts";
 import type { SaveData } from "./ui/storage.ts";
 
@@ -132,6 +133,7 @@ class SrMiniApp {
 
   // Cached DOM references.
   private stageBadgeEl!: HTMLElement;
+  private stageLayerEl!: HTMLElement;
   private stageNameEl!: HTMLElement;
   private stageClueEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
@@ -168,9 +170,12 @@ class SrMiniApp {
     const shell = document.createElement("div");
     shell.className = "sr-shell";
 
+    this.stageLayerEl = document.createElement("div");
+    this.stageLayerEl.className = "sr-stage-layer";
+
     this.canvas = document.createElement("canvas");
     this.canvas.className = "sr-canvas";
-    shell.appendChild(this.canvas);
+    this.stageLayerEl.appendChild(this.canvas);
 
     // Top HUD.
     const topbar = document.createElement("header");
@@ -218,7 +223,7 @@ class SrMiniApp {
 
     actions.append(this.stagesBtnEl, this.restartBtnEl, this.muteBtnEl);
     topbar.append(pill, actions);
-    shell.appendChild(topbar);
+    this.stageLayerEl.appendChild(topbar);
 
     // Bottom Dock.
     const dock = document.createElement("footer");
@@ -274,7 +279,8 @@ class SrMiniApp {
     cluster.append(stats, this.endTurnBtnEl);
     row.append(elemGroup, cluster);
     dock.appendChild(row);
-    shell.appendChild(dock);
+    this.stageLayerEl.appendChild(dock);
+    shell.appendChild(this.stageLayerEl);
 
     // Overlay modal layer.
     this.overlayEl = document.createElement("div");
@@ -302,24 +308,33 @@ class SrMiniApp {
       this.hoverTile = null;
     });
 
+    this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
     this.canvas.addEventListener("pointerdown", (e) => {
       if (this.overlayMode !== "none" || this.state.phase !== "player") return;
+      if (e.pointerType === "mouse" && e.button !== 0) {
+        if (e.button === 2 && this.selectedElement) {
+          this.selectedElement = null;
+          this.sound.play("select");
+          this.updateHud();
+        }
+        return;
+      }
       this.sound.unlock();
       const tile = this.renderer.screenToTile(e.clientX, e.clientY, this.state);
       if (!tile) return;
       this.hoverTile = tile;
 
-      const player = this.state.units.find((u) => u.kind === "player" && u.hp > 0);
-      if (player && player.x === tile.x && player.y === tile.y && this.selectedElement) {
-        this.selectedElement = null;
-        this.sound.play("select");
-        this.updateHud();
-        return;
-      }
-
       if (this.selectedElement) {
         if (canCastAt(this.state, this.selectedElement, tile.x, tile.y)) {
           this.applyNextState(castElement(this.state, this.selectedElement, tile.x, tile.y));
+          return;
+        }
+        const player = this.state.units.find((u) => u.kind === "player" && u.hp > 0);
+        if (player && player.x === tile.x && player.y === tile.y) {
+          this.selectedElement = null;
+          this.sound.play("select");
+          this.updateHud();
           return;
         }
         // Fallback: clicking adjacent walkable tile directly moves if cast wasn't legal there.
@@ -336,15 +351,20 @@ class SrMiniApp {
 
     window.addEventListener("keydown", (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "Tab" && this.overlayMode !== "none") {
+        this.trapOverlayTab(e);
+        return;
+      }
+      if (e.repeat) return;
       const key = e.key.toLowerCase();
       if (key === "1") {
-        this.selectElementHotkey("flame");
+        if (this.overlayMode === "none") this.selectElementHotkey("flame");
       } else if (key === "2") {
-        this.selectElementHotkey("frost");
+        if (this.overlayMode === "none") this.selectElementHotkey("frost");
       } else if (key === "3") {
-        this.selectElementHotkey("wall");
+        if (this.overlayMode === "none") this.selectElementHotkey("wall");
       } else if (key === "4") {
-        this.selectElementHotkey("vine");
+        if (this.overlayMode === "none") this.selectElementHotkey("vine");
       } else if (key === "escape") {
         if (this.overlayMode === "stages") {
           this.overlayMode = "none";
@@ -366,6 +386,43 @@ class SrMiniApp {
         this.applyNextState(endPlayerTurn(this.state));
       }
     });
+  }
+
+  private getOverlayFocusables(): HTMLElement[] {
+    const selector =
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const nodes = Array.from(this.overlayCardEl.querySelectorAll<HTMLElement>(selector));
+    return nodes.filter((el) => {
+      if (el.hidden || el.getAttribute("aria-hidden") === "true") return false;
+      if (el.offsetParent === null && getComputedStyle(el).position !== "fixed") return false;
+      return true;
+    });
+  }
+
+  private trapOverlayTab(e: KeyboardEvent): void {
+    const focusables = this.getOverlayFocusables();
+    if (focusables.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    const currentIndex = active ? focusables.indexOf(active) : -1;
+    if (e.shiftKey) {
+      if (currentIndex <= 0) {
+        e.preventDefault();
+        focusables[focusables.length - 1].focus();
+      }
+    } else if (currentIndex === -1 || currentIndex === focusables.length - 1) {
+      e.preventDefault();
+      focusables[0].focus();
+    }
+  }
+
+  private focusOverlayIfNeeded(): void {
+    const active = document.activeElement;
+    if (active && this.overlayEl.contains(active)) return;
+    const focusables = this.getOverlayFocusables();
+    focusables[0]?.focus();
   }
 
   private selectElementHotkey(el: ElementAction): void {
@@ -533,8 +590,8 @@ class SrMiniApp {
     const wrap = document.createElement("div");
     wrap.className = "sr-cta-links";
     const links = [
-      { label: this.msgs.ctaDemo, href: `https://demo.sr.hoshivel.com/?lang=${this.locale}&utm_source=sr_mini` },
-      { label: this.msgs.ctaFull, href: `https://sr.hoshivel.com/${this.locale}/#play?utm_source=sr_mini` },
+      { label: this.msgs.ctaDemo, href: buildDemoUrl(this.locale) },
+      { label: this.msgs.ctaFull, href: buildOfficialPlayUrl(this.locale) },
       { label: this.msgs.ctaGithub, href: "https://github.com/Hoshivel/sr-mini" },
     ];
     for (const l of links) {
@@ -597,9 +654,15 @@ class SrMiniApp {
 
     if (this.overlayMode === "none") {
       this.overlayEl.classList.add("hidden");
+      this.stageLayerEl.inert = false;
+      this.stageLayerEl.removeAttribute("aria-hidden");
       return;
     }
     this.overlayEl.classList.remove("hidden");
+    this.overlayEl.setAttribute("role", "dialog");
+    this.overlayEl.setAttribute("aria-modal", "true");
+    this.stageLayerEl.inert = true;
+    this.stageLayerEl.setAttribute("aria-hidden", "true");
     card.replaceChildren();
 
     if (this.overlayMode === "title") {
@@ -637,6 +700,7 @@ class SrMiniApp {
       btnRow.append(play, endless);
 
       card.append(mark, title, sub, tag, btnRow, this.createStageGrid(), this.createLocaleRow(), this.createCtaLinks());
+      this.focusOverlayIfNeeded();
       return;
     }
 
@@ -664,6 +728,7 @@ class SrMiniApp {
       });
       btnRow.append(endless, close);
       card.append(title, this.createStageGrid(), btnRow, this.createLocaleRow(), this.createCtaLinks());
+      this.focusOverlayIfNeeded();
       return;
     }
 
@@ -727,6 +792,7 @@ class SrMiniApp {
 
       btnRow.append(nextBtn, retryBtn);
       card.append(title, stats, btnRow, this.createCtaLinks());
+      this.focusOverlayIfNeeded();
       return;
     }
 
@@ -756,6 +822,7 @@ class SrMiniApp {
     });
     btnRow.append(retryBtn, menuBtn);
     card.append(title, hint, btnRow, this.createCtaLinks());
+    this.focusOverlayIfNeeded();
   }
 
   private loop = (now: number): void => {

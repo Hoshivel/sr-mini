@@ -20,12 +20,20 @@ function makeResponse(body, { status = 200, contentType = "text/html; charset=ut
   };
 }
 
-function createSwHarness({ initialCaches = {}, fetchImpl } = {}) {
-  const store = new Map();
-  for (const [name, entries] of Object.entries(initialCaches)) {
-    const map = new Map();
-    for (const [k, v] of Object.entries(entries)) map.set(k, v);
-    store.set(name, map);
+function createSwHarness({
+  version = "newver123456",
+  precacheUrls = ["/", "/favicon.svg"],
+  initialCaches = {},
+  sharedStore,
+  fetchImpl,
+} = {}) {
+  const store = sharedStore ?? new Map();
+  if (!sharedStore) {
+    for (const [name, entries] of Object.entries(initialCaches)) {
+      const map = new Map();
+      for (const [k, v] of Object.entries(entries)) map.set(k, v);
+      store.set(name, map);
+    }
   }
 
   const normalizeKey = (reqOrUrl) => {
@@ -34,16 +42,19 @@ function createSwHarness({ initialCaches = {}, fetchImpl } = {}) {
     return u.origin === ORIGIN ? `${u.pathname}${u.search}` : u.toString();
   };
 
+  class FakeRequest {
+    constructor(input, init = {}) {
+      this.url = typeof input === "string" ? new URL(input, ORIGIN).toString() : input.url;
+      this.method = init.method ?? "GET";
+      this.mode = init.mode ?? "cors";
+      this.cache = init.cache ?? "default";
+    }
+  }
+
   const makeCacheObj = (name) => {
     if (!store.has(name)) store.set(name, new Map());
     const map = store.get(name);
     return {
-      async addAll(urls) {
-        for (const u of urls) {
-          const res = await fetchImpl({ url: new URL(u, ORIGIN).toString(), method: "GET", mode: "cors" });
-          map.set(normalizeKey(u), res);
-        }
-      },
       async put(req, res) {
         map.set(normalizeKey(req), res);
       },
@@ -95,11 +106,12 @@ function createSwHarness({ initialCaches = {}, fetchImpl } = {}) {
     error: () => ({ ok: false, status: 0, type: "error", redirected: false, headers: { get: () => null } }),
   };
 
-  const src = buildSwSource("newver123456", ["/", "/favicon.svg"]);
+  const src = buildSwSource(version, precacheUrls);
   vm.runInNewContext(src, {
     self,
     caches,
     fetch: fetchImpl,
+    Request: FakeRequest,
     URL,
     Response: ResponseCtor,
   });
@@ -145,17 +157,20 @@ function createSwHarness({ initialCaches = {}, fetchImpl } = {}) {
 test("SW activate removes old sr-mini cache and preserves valid new cache", async () => {
   const poisonedHtml = makeResponse("SVG_BYTES", { contentType: "image/svg+xml" });
   const freshHtml = makeResponse("<!doctype html><title>Mini</title>", { contentType: "text/html; charset=utf-8" });
+  const seenCaches = [];
   const harness = createSwHarness({
     initialCaches: {
       "sr-mini-old000000000": { "/": poisonedHtml },
     },
     fetchImpl: async (req) => {
+      seenCaches.push(req.cache);
       if (req.url.endsWith(".svg")) return makeResponse("<svg/>", { contentType: "image/svg+xml" });
       return freshHtml.clone();
     },
   });
 
   await harness.dispatchLifecycle("install");
+  assert.deepEqual(seenCaches, ["reload", "reload"]);
   assert.equal(harness.skipWaitingCalled, true);
   await harness.dispatchLifecycle("activate");
   assert.equal(harness.claimCalled, true);
@@ -163,8 +178,9 @@ test("SW activate removes old sr-mini cache and preserves valid new cache", asyn
   assert.equal(harness.store.has("sr-mini-newver123456"), true);
 });
 
-test("SW never overwrites / cache for non-shell or redirected /index.html navigations", async () => {
+test("SW serves app-shell cache-first and never overwrites / cache for non-shell or redirected /index.html navigations", async () => {
   let online = true;
+  let rootFetchCount = 0;
   const freshHtml = makeResponse("<!doctype html><html>ok</html>", { contentType: "text/html; charset=utf-8" });
   const harness = createSwHarness({
     fetchImpl: async (req) => {
@@ -177,24 +193,27 @@ test("SW never overwrites / cache for non-shell or redirected /index.html naviga
           redirected: true,
         });
       }
+      rootFetchCount += 1;
       return freshHtml.clone();
     },
   });
 
   await harness.dispatchLifecycle("install");
   await harness.dispatchLifecycle("activate");
+  assert.equal(rootFetchCount, 1);
 
   const svgNav = await harness.dispatchFetch("/favicon.svg", { mode: "navigate" });
   assert.equal(svgNav.res.headers.get("content-type"), "image/svg+xml");
   assert.equal(svgNav.waitedCount, 0);
 
   const idxNav = await harness.dispatchFetch("/index.html", { mode: "navigate" });
-  assert.equal(idxNav.res.redirected, true);
+  assert.equal(idxNav.res.body, "<!doctype html><html>ok</html>");
   assert.equal(idxNav.waitedCount, 0);
 
   const enNav = await harness.dispatchFetch("/?lang=en", { mode: "navigate" });
   assert.equal(enNav.res.headers.get("content-type"), "text/html; charset=utf-8");
-  assert.equal(enNav.waitedCount, 1);
+  assert.equal(enNav.waitedCount, 0);
+  assert.equal(rootFetchCount, 1);
 
   online = false;
   const offlineEn = await harness.dispatchFetch("/?lang=en", { mode: "navigate" });
@@ -228,6 +247,138 @@ test("SW rejects text/html SPA fallback for asset requests and handles RFC 9110 
   assert.equal(harness.store.get("sr-mini-newver123456").has("/assets/missing.js"), false);
 
   const rootWs = await harness.dispatchFetch("/?lang=ja", { mode: "navigate" });
-  assert.equal(rootWs.waitedCount, 1);
+  assert.equal(rootWs.waitedCount, 0);
   assert.equal(harness.store.get("sr-mini-newver123456").get("/").body, "<!doctype html>shell");
+});
+
+test("SW interrupted v2 update rejects, deletes partial v2 cache, and keeps v1 intact offline", async () => {
+  const sharedStore = new Map();
+  let mode = "v1";
+
+  const serverFetch = async (req) => {
+    if (mode === "offline") throw new TypeError("Failed to fetch");
+    const u = new URL(req.url);
+    if (mode === "v1") {
+      if (u.pathname === "/") {
+        return makeResponse('<!doctype html><script src="/assets/index-v1.js"></script>', {
+          contentType: "text/html; charset=utf-8",
+        });
+      }
+      if (u.pathname === "/assets/index-v1.js") {
+        return makeResponse("console.log('v1');", { contentType: "application/javascript" });
+      }
+      if (u.pathname === "/favicon.svg") {
+        return makeResponse("<svg>v1</svg>", { contentType: "image/svg+xml" });
+      }
+    }
+    if (mode === "v2-broken") {
+      if (u.pathname === "/") {
+        return makeResponse('<!doctype html><script src="/assets/index-v2.js"></script>', {
+          contentType: "text/html; charset=utf-8",
+        });
+      }
+      if (u.pathname === "/assets/index-v2.js") {
+        return makeResponse("Service Unavailable", { status: 503, contentType: "text/plain" });
+      }
+      if (u.pathname === "/favicon.svg") {
+        return makeResponse("<svg>v2</svg>", { contentType: "image/svg+xml" });
+      }
+    }
+    return makeResponse("Not Found", { status: 404, contentType: "text/plain" });
+  };
+
+  const swV1 = createSwHarness({
+    version: "v10000000000",
+    precacheUrls: ["/", "/assets/index-v1.js", "/favicon.svg"],
+    sharedStore,
+    fetchImpl: serverFetch,
+  });
+
+  await swV1.dispatchLifecycle("install");
+  await swV1.dispatchLifecycle("activate");
+  assert.equal(swV1.skipWaitingCalled, true);
+  assert.equal(swV1.claimCalled, true);
+
+  // Server switches to v2 HTML with broken JS asset.
+  mode = "v2-broken";
+
+  // Active v1 SW continues serving intact v1 "/" without overwriting it with v2 HTML.
+  const v1NavDuringBrokenDeploy = await swV1.dispatchFetch("/?lang=en", { mode: "navigate" });
+  assert.equal(v1NavDuringBrokenDeploy.res.body, '<!doctype html><script src="/assets/index-v1.js"></script>');
+  assert.equal(sharedStore.get("sr-mini-v10000000000").get("/").body, '<!doctype html><script src="/assets/index-v1.js"></script>');
+
+  // Candidate v2 SW fails to install and deletes its partial cache.
+  const swV2 = createSwHarness({
+    version: "v20000000000",
+    precacheUrls: ["/", "/assets/index-v2.js", "/favicon.svg"],
+    sharedStore,
+    fetchImpl: serverFetch,
+  });
+  await assert.rejects(() => swV2.dispatchLifecycle("install"));
+  assert.equal(swV2.skipWaitingCalled, false);
+  assert.equal(sharedStore.has("sr-mini-v20000000000"), false);
+  assert.equal(sharedStore.has("sr-mini-v10000000000"), true);
+
+  // Offline reload still serves matching v1 "/" and v1 JS.
+  mode = "offline";
+  const offlineHtml = await swV1.dispatchFetch("/", { mode: "navigate" });
+  const offlineJs = await swV1.dispatchFetch("/assets/index-v1.js", { mode: "no-cors" });
+  assert.equal(offlineHtml.res.body, '<!doctype html><script src="/assets/index-v1.js"></script>');
+  assert.equal(offlineJs.res.body, "console.log('v1');");
+});
+
+test("SW full v2 upgrade installs atomically, activates, deletes v1 cache, and serves v2 offline", async () => {
+  const sharedStore = new Map();
+  let mode = "v1";
+
+  const serverFetch = async (req) => {
+    if (mode === "offline") throw new TypeError("Failed to fetch");
+    const u = new URL(req.url);
+    if (u.pathname === "/") {
+      const ver = mode === "v2" ? "v2" : "v1";
+      return makeResponse(`<!doctype html><script src="/assets/index-${ver}.js"></script>`, {
+        contentType: "text/html; charset=utf-8",
+      });
+    }
+    if (u.pathname === "/assets/index-v1.js") {
+      return makeResponse("console.log('v1');", { contentType: "application/javascript" });
+    }
+    if (u.pathname === "/assets/index-v2.js") {
+      return makeResponse("console.log('v2');", { contentType: "application/javascript" });
+    }
+    if (u.pathname === "/favicon.svg") {
+      return makeResponse(`<svg>${mode}</svg>`, { contentType: "image/svg+xml" });
+    }
+    return makeResponse("Not Found", { status: 404, contentType: "text/plain" });
+  };
+
+  const swV1 = createSwHarness({
+    version: "v10000000000",
+    precacheUrls: ["/", "/assets/index-v1.js", "/favicon.svg"],
+    sharedStore,
+    fetchImpl: serverFetch,
+  });
+  await swV1.dispatchLifecycle("install");
+  await swV1.dispatchLifecycle("activate");
+  assert.equal(sharedStore.has("sr-mini-v10000000000"), true);
+
+  mode = "v2";
+  const swV2 = createSwHarness({
+    version: "v20000000000",
+    precacheUrls: ["/", "/assets/index-v2.js", "/favicon.svg"],
+    sharedStore,
+    fetchImpl: serverFetch,
+  });
+  await swV2.dispatchLifecycle("install");
+  assert.equal(swV2.skipWaitingCalled, true);
+  await swV2.dispatchLifecycle("activate");
+  assert.equal(swV2.claimCalled, true);
+  assert.equal(sharedStore.has("sr-mini-v10000000000"), false);
+  assert.equal(sharedStore.has("sr-mini-v20000000000"), true);
+
+  mode = "offline";
+  const offlineHtml = await swV2.dispatchFetch("/", { mode: "navigate" });
+  const offlineJs = await swV2.dispatchFetch("/assets/index-v2.js", { mode: "no-cors" });
+  assert.equal(offlineHtml.res.body, '<!doctype html><script src="/assets/index-v2.js"></script>');
+  assert.equal(offlineJs.res.body, "console.log('v2');");
 });

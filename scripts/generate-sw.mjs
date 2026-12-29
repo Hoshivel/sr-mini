@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const EXCLUDED = new Set(["sw.js", "_headers", "404.html", "index.html"]);
-const SW_LOGIC_VERSION = "sw-v2\n";
+const SW_LOGIC_VERSION = "sw-v3\n";
 
 function walk(dir) {
   const out = [];
@@ -30,13 +30,34 @@ function isHtmlResponse(res) {
   return /^text\\/html\\s*(?:;|$)/i.test(ct.trim());
 }
 
+function isValidAssetResponse(res) {
+  if (!res || !res.ok || res.type !== "basic" || res.redirected) return false;
+  return !isHtmlResponse(res);
+}
+
 function isAppShellPath(pathname) {
   return pathname === "/" || pathname === "/index.html";
 }
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).then(() => self.skipWaiting()),
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      try {
+        for (const url of PRECACHE_URLS) {
+          const res = await fetch(new Request(url, { cache: "reload" }));
+          const valid = url === "/" ? isHtmlResponse(res) : isValidAssetResponse(res);
+          if (!valid) {
+            throw new Error("Invalid precache response for " + url);
+          }
+          await cache.put(url, res);
+        }
+      } catch (err) {
+        await caches.delete(CACHE_NAME);
+        throw err;
+      }
+      await self.skipWaiting();
+    })(),
   );
 });
 
@@ -58,21 +79,15 @@ self.addEventListener("fetch", (event) => {
   if (req.mode === "navigate") {
     if (isAppShellPath(url.pathname)) {
       event.respondWith(
-        fetch(req)
-          .then((res) => {
-            if (url.pathname === "/" && isHtmlResponse(res)) {
-              const copy = res.clone();
-              event.waitUntil(
-                caches.open(CACHE_NAME).then((cache) => cache.put("/", copy)).catch(() => undefined),
-              );
-            }
-            return res;
-          })
-          .catch(async () => {
-            const cache = await caches.open(CACHE_NAME);
-            const cached = await cache.match("/");
-            return isHtmlResponse(cached) ? cached : Response.error();
-          }),
+        caches.open(CACHE_NAME).then(async (cache) => {
+          const cached = await cache.match("/");
+          if (isHtmlResponse(cached)) return cached;
+          try {
+            return await fetch(req);
+          } catch {
+            return Response.error();
+          }
+        }),
       );
       return;
     }
@@ -92,8 +107,7 @@ self.addEventListener("fetch", (event) => {
       const cached = await cache.match(req);
       if (cached) return cached;
       const res = await fetch(req);
-      const ct = res.headers.get("content-type") || "";
-      if (res.ok && res.type === "basic" && !res.redirected && !/^text\\/html\\s*(?:;|$)/i.test(ct.trim())) {
+      if (isValidAssetResponse(res)) {
         const copy = res.clone();
         event.waitUntil(cache.put(req, copy).catch(() => undefined));
       }
@@ -106,11 +120,17 @@ self.addEventListener("fetch", (event) => {
 
 function generateSw() {
   const distDir = path.resolve("dist");
-  if (!fs.existsSync(distDir)) {
-    throw new Error("dist/ does not exist; run vite build first.");
+  let walked;
+  try {
+    walked = walk(distDir);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      throw new Error("dist/ does not exist; run vite build first.");
+    }
+    throw err;
   }
 
-  const files = walk(distDir)
+  const files = walked
     .map((f) => path.relative(distDir, f).split(path.sep).join("/"))
     .filter((rel) => !EXCLUDED.has(rel))
     .sort();

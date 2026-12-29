@@ -512,9 +512,8 @@ export class BoardRenderer {
     if (state.phase === "player") {
       if (selectedElement) {
         for (const p of listValidCastTargets(state, selectedElement)) validSet.add(`${p.x},${p.y}`);
-      } else {
-        for (const p of listValidStepTargets(state)) stepSet.add(`${p.x},${p.y}`);
       }
+      for (const p of listValidStepTargets(state)) stepSet.add(`${p.x},${p.y}`);
     }
 
     let preview: ActionPreview | null = null;
@@ -530,6 +529,16 @@ export class BoardRenderer {
       }
     }
 
+    const hoverKey = hoverTile ? `${hoverTile.x},${hoverTile.y}` : null;
+    const showHoverStep = Boolean(
+      state.phase === "player" &&
+        hoverTile &&
+        hoverKey &&
+        !preview &&
+        !validSet.has(hoverKey) &&
+        stepSet.has(hoverKey),
+    );
+
     // Draw board tiles row by row (painter's order).
     for (let y = 0; y < state.rows; y += 1) {
       for (let x = 0; x < state.cols; x += 1) {
@@ -537,7 +546,7 @@ export class BoardRenderer {
         const key = `${x},${y}`;
         const isHovered = Boolean(hoverTile && hoverTile.x === x && hoverTile.y === y);
         const isValidCast = validSet.has(key);
-        const isValidStep = stepSet.has(key);
+        const isValidStep = (!selectedElement && stepSet.has(key)) || (isHovered && showHoverStep);
         const prevInfo = previewTileMap.get(key);
         this.drawTile(ctx, tile, m, isHovered, isValidCast, isValidStep, selectedElement, prevInfo);
       }
@@ -576,8 +585,8 @@ export class BoardRenderer {
       this.drawPreviewUnitBadges(ctx, state, preview, m, msgs);
     }
 
-    // Draw subtle tile coordinate guide on hover if empty step.
-    if (!selectedElement && hoverTile && stepSet.has(`${hoverTile.x},${hoverTile.y}`)) {
+    // Draw subtle tile coordinate guide on hover when moving (either no element selected or step fallback).
+    if (showHoverStep && hoverTile) {
       const player = getPlayer(state);
       if (player) {
         const from = this.tileCenter(state, { x: player.x, y: player.y });
@@ -916,7 +925,7 @@ export class BoardRenderer {
     }
 
     // Hover outline.
-    if (isHovered && !prevInfo) {
+    if (isHovered && !prevInfo && !isValidStep) {
       ctx.strokeStyle = selectedElement ? ELEMENT_COLORS[selectedElement] : "#f8fafc";
       ctx.lineWidth = 2.6 * m.scale;
       ctx.beginPath();
