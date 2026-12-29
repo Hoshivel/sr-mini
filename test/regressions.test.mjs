@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { STAGES, canCastAt, castElement, createStateFromStage, getPlayer, previewAction } from "../src/engine/index.ts";
-import { buildDemoUrl, buildOfficialPlayUrl } from "../src/ui/links.ts";
+import { ECOSYSTEM_LINKS, buildDemoUrl, buildOfficialPlayUrl } from "../src/ui/links.ts";
 
 test("createSvgIcon appends path elements to svg root", () => {
   const mainSrc = fs.readFileSync(path.resolve("src/main.ts"), "utf8");
@@ -123,6 +123,7 @@ test("buildOfficialPlayUrl and buildDemoUrl generate valid localized URLs for al
     assert.equal(official.origin, "https://sr.hoshivel.com");
     assert.equal(official.pathname, expectedPath);
     assert.equal(official.searchParams.get("utm_source"), "sr_mini");
+    assert.equal(official.searchParams.get("utm_medium"), "in_game");
     assert.equal(official.hash, "#play");
 
     const demo = new URL(buildDemoUrl(locale));
@@ -130,11 +131,23 @@ test("buildOfficialPlayUrl and buildDemoUrl generate valid localized URLs for al
     assert.equal(demo.pathname, "/");
     assert.equal(demo.searchParams.get("lang"), locale);
     assert.equal(demo.searchParams.get("utm_source"), "sr_mini");
+    assert.equal(demo.searchParams.get("utm_medium"), "in_game");
   }
 
-  const customOfficial = new URL(buildOfficialPlayUrl("en", "custom_src"));
+  const customOfficial = new URL(buildOfficialPlayUrl("en", "custom_src", "readme"));
   assert.equal(customOfficial.searchParams.get("utm_source"), "custom_src");
-  const customDemo = new URL(buildDemoUrl("ja", "custom_src"));
+  assert.equal(customOfficial.searchParams.get("utm_medium"), "readme");
+  const customDemo = new URL(buildDemoUrl("ja", "custom_src", "readme"));
   assert.equal(customDemo.searchParams.get("lang"), "ja");
   assert.equal(customDemo.searchParams.get("utm_source"), "custom_src");
+  assert.equal(customDemo.searchParams.get("utm_medium"), "readme");
+
+  assert.deepEqual(
+    ECOSYSTEM_LINKS.map((l) => l.href),
+    [
+      "https://github.com/Hoshivel/sr-mc",
+      "https://github.com/Hoshivel/sr-wallpaper",
+      "https://github.com/Hoshivel/sr-demo",
+    ],
+  );
 });

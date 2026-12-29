@@ -1,5 +1,7 @@
 # Shattered Realms Mini（碎界微縮版）
 
+[✦ 碎界官網](https://sr.hoshivel.com/?utm_source=sr_mini&utm_medium=readme) · [▶ 網頁免登入試玩](https://demo.sr.hoshivel.com/?utm_source=sr_mini&utm_medium=readme) · [Minecraft (sr-mc)](https://github.com/Hoshivel/sr-mc) · [2D 微縮版 (sr-mini)](https://github.com/Hoshivel/sr-mini) · [互動桌布 (sr-wallpaper)](https://github.com/Hoshivel/sr-wallpaper)
+
 極簡 2D 火柴人元素地形戰術微遊戲 — **3 秒看懂、10 秒爽、一局 30 秒**。
 
 - 純前端、零後端、零執行期相依、支援完全離線遊玩
@@ -49,6 +51,21 @@ npm run build     # 型別檢查、單元測試、Web build、SW、itch.io ZIP�
 - Includes **8 handcrafted puzzles** (deterministically verified solvable within par) and a seeded **Endless** wave mode.
 - Available in `zh-TW`, `zh-CN`, `en`, and `ja`.
 - Builds both a Cloudflare Workers offline PWA (`dist/`) and a standalone relative-path itch.io HTML5 bundle (`dist-itch/sr-mini-itch.zip`).
+
+## 碎界衍生生態導航
+
+| 專案 | 遊戲／平台 | 衍生玩法簡介 |
+| :--- | :--- | :--- |
+| [sr-demo](https://github.com/Hoshivel/sr-demo) | Web / Cloudflare Workers | 純本地離線 2.5D 六角格元素戰術對戰（免登入試玩） |
+| [sr-mini](https://github.com/Hoshivel/sr-mini) | Web / itch.io | 極簡 2D 火柴人 7×5 元素連鎖謎題與無盡波次 |
+| [sr-wallpaper](https://github.com/Hoshivel/sr-wallpaper) | Wallpaper Engine / Web | 低負載 37 格浮島元素沙盒與靜謐微殘局 |
+| [sr-mc](https://github.com/Hoshivel/sr-mc) | Minecraft（Data Pack / Fabric / Forge / NeoForge / Quilt） | 零設定元素地形戰術資料包與多載入器模組 |
+| [sr-dst](https://github.com/Hoshivel/sr-dst) | Don't Starve Together（Lua 5.1） | 營火星盤與元素符文模組 |
+| [sr-balatro](https://github.com/Hoshivel/sr-balatro) | Balatro（Steamodded / Lua） | 元素連鎖牌組與小丑牌模組 |
+| [sr-mindustry](https://github.com/Hoshivel/sr-mindustry) | Mindustry v7/v8（PC / Android） | 元素迷宮塔防模組 |
+| [sr-terraria](https://github.com/Hoshivel/sr-terraria) | Terraria（tModLoader 1.4.4 / C#） | 元素法杖與星盤介面模組 |
+| [sr-stardew](https://github.com/Hoshivel/sr-stardew) | Stardew Valley 1.6（SMAPI / C#） | 星之果實沙龍第三台元素街機模組 |
+| [sr-sts](https://github.com/Hoshivel/sr-sts) | Slay the Spire（BaseMod / Java 8） | 地形編織者元素戰場模組 |
 
 ## 授權
 
