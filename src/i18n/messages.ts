@@ -46,6 +46,12 @@ export interface Messages {
   ctaDemo: string;
   ctaFull: string;
   ctaGithub: string;
+  ctaEcoLabel: string;
+  ctaEco: {
+    mc: string;
+    wallpaper: string;
+    demo: string;
+  };
   endlessName: string;
   endlessClue: string;
   elements: {
@@ -117,6 +123,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     ctaDemo: "完整 2.5D 試玩",
     ctaFull: "正式版",
     ctaGithub: "GitHub",
+    ctaEcoLabel: "衍生生態",
+    ctaEco: {
+      mc: "Minecraft",
+      wallpaper: "互動桌布",
+      demo: "sr-demo",
+    },
     endlessName: "無盡試煉",
     endlessClue: "靈活運用火冰牆藤求生",
     elements: {
@@ -186,6 +198,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     ctaDemo: "完整 2.5D 试玩",
     ctaFull: "正式版",
     ctaGithub: "GitHub",
+    ctaEcoLabel: "衍生生态",
+    ctaEco: {
+      mc: "Minecraft",
+      wallpaper: "互动壁纸",
+      demo: "sr-demo",
+    },
     endlessName: "无尽试炼",
     endlessClue: "灵活运用火冰墙藤求生",
     elements: {
@@ -255,6 +273,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     ctaDemo: "Full 2.5D Demo",
     ctaFull: "Main Game",
     ctaGithub: "GitHub",
+    ctaEcoLabel: "Ecosystem",
+    ctaEco: {
+      mc: "Minecraft",
+      wallpaper: "Wallpaper",
+      demo: "sr-demo",
+    },
     endlessName: "Endless Trial",
     endlessClue: "Chain Flame, Frost, Wall & Vine",
     elements: {
@@ -324,6 +348,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     ctaDemo: "2.5D 完全体験版",
     ctaFull: "正式版",
     ctaGithub: "GitHub",
+    ctaEcoLabel: "関連作品",
+    ctaEco: {
+      mc: "Minecraft",
+      wallpaper: "壁紙",
+      demo: "sr-demo",
+    },
     endlessName: "エンドレス試練",
     endlessClue: "火・氷・壁・藤で生き残れ",
     elements: {

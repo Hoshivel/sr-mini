@@ -19,7 +19,7 @@ import {
 import type { Locale, Messages } from "./i18n/messages.ts";
 import { SoundEngine } from "./render/audio.ts";
 import { BoardRenderer } from "./render/renderer.ts";
-import { buildDemoUrl, buildOfficialPlayUrl } from "./ui/links.ts";
+import { ECOSYSTEM_LINKS, buildDemoUrl, buildOfficialPlayUrl } from "./ui/links.ts";
 import { loadSave, persistSave } from "./ui/storage.ts";
 import type { SaveData } from "./ui/storage.ts";
 
@@ -587,6 +587,9 @@ class SrMiniApp {
   }
 
   private createCtaLinks(): HTMLElement {
+    const container = document.createElement("div");
+    container.className = "sr-cta-wrap";
+
     const wrap = document.createElement("div");
     wrap.className = "sr-cta-links";
     const links = [
@@ -602,7 +605,24 @@ class SrMiniApp {
       a.textContent = l.label;
       wrap.appendChild(a);
     }
-    return wrap;
+
+    const eco = document.createElement("div");
+    eco.className = "sr-eco-links";
+    const ecoLabel = document.createElement("span");
+    ecoLabel.className = "sr-eco-label";
+    ecoLabel.textContent = this.msgs.ctaEcoLabel;
+    eco.appendChild(ecoLabel);
+    for (const item of ECOSYSTEM_LINKS) {
+      const a = document.createElement("a");
+      a.href = item.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = this.msgs.ctaEco[item.id];
+      eco.appendChild(a);
+    }
+
+    container.append(wrap, eco);
+    return container;
   }
 
   private createLocaleRow(): HTMLElement {
