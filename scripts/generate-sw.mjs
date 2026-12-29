@@ -118,9 +118,14 @@ function generateSw() {
   const hash = crypto.createHash("sha256");
   hash.update(SW_LOGIC_VERSION);
   const indexHtmlPath = path.join(distDir, "index.html");
-  if (fs.existsSync(indexHtmlPath)) {
+  try {
+    const indexHtml = fs.readFileSync(indexHtmlPath);
     hash.update("index.html");
-    hash.update(fs.readFileSync(indexHtmlPath));
+    hash.update(indexHtml);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") {
+      throw err;
+    }
   }
   for (const rel of files) {
     hash.update(rel);
