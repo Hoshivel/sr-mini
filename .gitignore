@@ -1,0 +1,5 @@
+node_modules/
+dist/
+dist-itch/
+dist-itch-stage/
+.DS_Store
