@@ -4,7 +4,77 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const EXCLUDED = new Set(["sw.js", "_headers", "404.html", "index.html"]);
-const SW_LOGIC_VERSION = "sw-v3\n";
+const SW_LOGIC_VERSION = "sw-v4\n";
+
+export function stripHtmlComments(html) {
+  let out = "";
+  let pos = 0;
+  while (pos < html.length) {
+    const start = html.indexOf("<!--", pos);
+    if (start < 0) {
+      out += html.slice(pos);
+      break;
+    }
+    out += html.slice(pos, start);
+    const end = html.indexOf("-->", start + 4);
+    if (end < 0) break;
+    pos = end + 3;
+  }
+  return out;
+}
+
+export function normalizeAssetPath(raw) {
+  if (!raw) return null;
+  if (raw.startsWith("/assets/")) return raw;
+  if (raw.startsWith("./assets/")) return raw.slice(1);
+  if (raw.startsWith("assets/")) return "/" + raw;
+  return null;
+}
+
+export function extractHtmlAssetRefs(html) {
+  const clean = stripHtmlComments(html);
+  const refs = [];
+  const seen = new Set();
+  const tagRe = /<(script|link)\b([^>]*)>/gi;
+  const srcAttrRe = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+  const hrefAttrRe = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+  let tagMatch;
+  while ((tagMatch = tagRe.exec(clean)) !== null) {
+    const tag = tagMatch[1].toLowerCase();
+    const attrs = tagMatch[2];
+    const attrMatch = (tag === "script" ? srcAttrRe : hrefAttrRe).exec(attrs);
+    if (!attrMatch) continue;
+    const rawVal = (attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? "").trim();
+    const normalized = normalizeAssetPath(rawVal);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      refs.push(normalized);
+    }
+  }
+  return refs;
+}
+
+export function extractBuildVersion(html) {
+  const clean = stripHtmlComments(html);
+  const metaRe = /<meta\b([^>]*)>/gi;
+  const nameAttrRe = /(?:^|\s)name\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+  const contentAttrRe = /(?:^|\s)content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+  let match;
+  while ((match = metaRe.exec(clean)) !== null) {
+    const attrs = match[1];
+    const nameMatch = nameAttrRe.exec(attrs);
+    const name = (nameMatch?.[1] ?? nameMatch?.[2] ?? nameMatch?.[3] ?? "").trim().toLowerCase();
+    if (name !== "sr-mini-build") continue;
+    const contentMatch = contentAttrRe.exec(attrs);
+    const content = (contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? "").trim();
+    return content || null;
+  }
+  return null;
+}
+
+function inferRequiredHtmlRefs(precacheUrls) {
+  return precacheUrls.filter((u) => /^\/assets\/.+\.(?:m?js|css)(?:$|[?#])/i.test(u));
+}
 
 function walk(dir) {
   const out = [];
@@ -19,10 +89,17 @@ function walk(dir) {
   return out;
 }
 
-export function buildSwSource(version, precacheUrls) {
+export function buildSwSource(
+  version,
+  precacheUrls,
+  requiredHtmlRefs = inferRequiredHtmlRefs(precacheUrls),
+  requiredBuildVersion = null,
+) {
   return `// Generated at build time by scripts/generate-sw.mjs. Do not edit manually.
 const CACHE_NAME = "sr-mini-${version}";
 const PRECACHE_URLS = ${JSON.stringify(precacheUrls, null, 2)};
+const REQUIRED_HTML_REFS = ${JSON.stringify(requiredHtmlRefs, null, 2)};
+const REQUIRED_BUILD_VERSION = ${JSON.stringify(requiredBuildVersion)};
 
 function isHtmlResponse(res) {
   if (!res || !res.ok || res.type !== "basic" || res.redirected) return false;
@@ -39,15 +116,50 @@ function isAppShellPath(pathname) {
   return pathname === "/" || pathname === "/index.html";
 }
 
+${stripHtmlComments.toString()}
+
+${normalizeAssetPath.toString()}
+
+${extractHtmlAssetRefs.toString()}
+
+${extractBuildVersion.toString()}
+
+function htmlMatchesManifest(html) {
+  const refs = extractHtmlAssetRefs(html);
+  const refSet = new Set(refs);
+  for (const reqRef of REQUIRED_HTML_REFS) {
+    if (!refSet.has(reqRef)) return false;
+  }
+  const precacheSet = new Set(PRECACHE_URLS);
+  for (const ref of refs) {
+    if (!precacheSet.has(ref)) return false;
+  }
+  if (REQUIRED_BUILD_VERSION !== null && extractBuildVersion(html) !== REQUIRED_BUILD_VERSION) {
+    return false;
+  }
+  return true;
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
       try {
-        for (const url of PRECACHE_URLS) {
+        // Fetch and verify "/" first so stale split-brain HTML aborts before downloading new assets.
+        const orderedUrls = PRECACHE_URLS.includes("/")
+          ? ["/", ...PRECACHE_URLS.filter((u) => u !== "/")]
+          : [...PRECACHE_URLS];
+        for (const url of orderedUrls) {
           const res = await fetch(new Request(url, { cache: "reload" }));
-          const valid = url === "/" ? isHtmlResponse(res) : isValidAssetResponse(res);
-          if (!valid) {
+          if (url === "/") {
+            if (!isHtmlResponse(res)) {
+              throw new Error("Invalid precache response for " + url);
+            }
+            const html = await res.clone().text();
+            if (!htmlMatchesManifest(html)) {
+              throw new Error("App shell HTML does not match SW asset manifest");
+            }
+          } else if (!isValidAssetResponse(res)) {
             throw new Error("Invalid precache response for " + url);
           }
           await cache.put(url, res);
@@ -138,8 +250,10 @@ function generateSw() {
   const hash = crypto.createHash("sha256");
   hash.update(SW_LOGIC_VERSION);
   const indexHtmlPath = path.join(distDir, "index.html");
+  let indexHtmlText = "";
   try {
     const indexHtml = fs.readFileSync(indexHtmlPath);
+    indexHtmlText = indexHtml.toString("utf8");
     hash.update("index.html");
     hash.update(indexHtml);
   } catch (err) {
@@ -147,15 +261,32 @@ function generateSw() {
       throw err;
     }
   }
+  const requiredHtmlRefs = extractHtmlAssetRefs(indexHtmlText);
+  if (requiredHtmlRefs.length === 0) {
+    throw new Error("dist/index.html contains no /assets/ script or link references to lock into sw.js.");
+  }
+  const requiredBuildVersion = extractBuildVersion(indexHtmlText);
   for (const rel of files) {
     hash.update(rel);
     hash.update(fs.readFileSync(path.join(distDir, rel)));
   }
   const version = hash.digest("hex").slice(0, 12);
   const precacheUrls = ["/", ...files.map((rel) => `/${rel}`)];
+  const precacheSet = new Set(precacheUrls);
+  for (const ref of requiredHtmlRefs) {
+    if (!precacheSet.has(ref)) {
+      throw new Error(`dist/index.html references missing precache asset: ${ref}`);
+    }
+  }
 
-  fs.writeFileSync(path.join(distDir, "sw.js"), buildSwSource(version, precacheUrls), "utf8");
-  console.log(`Generated dist/sw.js (cache sr-mini-${version}, ${precacheUrls.length} precached entries)`);
+  fs.writeFileSync(
+    path.join(distDir, "sw.js"),
+    buildSwSource(version, precacheUrls, requiredHtmlRefs, requiredBuildVersion),
+    "utf8",
+  );
+  console.log(
+    `Generated dist/sw.js (cache sr-mini-${version}, ${precacheUrls.length} precached entries, ${requiredHtmlRefs.length} locked HTML refs)`,
+  );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
