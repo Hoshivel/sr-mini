@@ -447,7 +447,7 @@ test("SW aborts v2 split-brain install when / returns stale v1 HTML and preserve
   };
 
   const swA = createSwHarness({
-    version: "aaaaaaaaaaaa",
+    version: "splitver-a01",
     precacheUrls: ["/", "/assets/index-A.css", "/assets/index-A.js", "/favicon.svg"],
     requiredHtmlRefs: ["/assets/index-A.css", "/assets/index-A.js"],
     sharedStore,
@@ -458,7 +458,7 @@ test("SW aborts v2 split-brain install when / returns stale v1 HTML and preserve
 
   mode = "split-brain-stale-html";
   const swB = createSwHarness({
-    version: "bbbbbbbbbbbb",
+    version: "splitver-b02",
     precacheUrls: ["/", "/assets/index-B.css", "/assets/index-B.js", "/favicon.svg"],
     requiredHtmlRefs: ["/assets/index-B.css", "/assets/index-B.js"],
     sharedStore,
@@ -467,19 +467,19 @@ test("SW aborts v2 split-brain install when / returns stale v1 HTML and preserve
   await assert.rejects(() => swB.dispatchLifecycle("install"), /does not match SW asset manifest/);
   assert.equal(swB.skipWaitingCalled, false);
   assert.deepEqual(v2AssetRequests, [], "SW must abort on mismatched / before downloading new assets");
-  assert.equal(sharedStore.has("sr-mini-bbbbbbbbbbbb"), false);
-  assert.equal(sharedStore.has("sr-mini-aaaaaaaaaaaa"), true);
+  assert.equal(sharedStore.has("sr-mini-splitver-b02"), false);
+  assert.equal(sharedStore.has("sr-mini-splitver-a01"), true);
 
   mode = "split-brain-hybrid-html";
   const swBHybrid = createSwHarness({
-    version: "bbbbbbbbbbbb",
+    version: "splitver-b02",
     precacheUrls: ["/", "/assets/index-B.css", "/assets/index-B.js", "/favicon.svg"],
     requiredHtmlRefs: ["/assets/index-B.css", "/assets/index-B.js"],
     sharedStore,
     fetchImpl: serverFetch,
   });
   await assert.rejects(() => swBHybrid.dispatchLifecycle("install"), /does not match SW asset manifest/);
-  assert.equal(sharedStore.has("sr-mini-bbbbbbbbbbbb"), false);
+  assert.equal(sharedStore.has("sr-mini-splitver-b02"), false);
 
   mode = "offline";
   const offlineHtml = await swA.dispatchFetch("/", { mode: "navigate" });
@@ -531,7 +531,7 @@ test("SW normal A→B update with relative ./assets/ refs succeeds and boots off
   };
 
   const swV1 = createSwHarness({
-    version: "111111111111",
+    version: "relver-v1000",
     precacheUrls: ["/", "/assets/index-v1.css", "/assets/index-v1.js", "/favicon.svg"],
     requiredHtmlRefs: ["/assets/index-v1.css", "/assets/index-v1.js"],
     sharedStore,
@@ -542,7 +542,7 @@ test("SW normal A→B update with relative ./assets/ refs succeeds and boots off
 
   mode = "v2";
   const swV2 = createSwHarness({
-    version: "222222222222",
+    version: "relver-v2000",
     precacheUrls: ["/", "/assets/index-v2.css", "/assets/index-v2.js", "/favicon.svg"],
     requiredHtmlRefs: ["/assets/index-v2.css", "/assets/index-v2.js"],
     sharedStore,
@@ -551,8 +551,8 @@ test("SW normal A→B update with relative ./assets/ refs succeeds and boots off
   await swV2.dispatchLifecycle("install");
   assert.equal(swV2.skipWaitingCalled, true);
   await swV2.dispatchLifecycle("activate");
-  assert.equal(sharedStore.has("sr-mini-111111111111"), false);
-  assert.equal(sharedStore.has("sr-mini-222222222222"), true);
+  assert.equal(sharedStore.has("sr-mini-relver-v1000"), false);
+  assert.equal(sharedStore.has("sr-mini-relver-v2000"), true);
 
   mode = "offline";
   assert.equal((await swV2.dispatchFetch("/", { mode: "navigate" })).res.body, htmlV2);
