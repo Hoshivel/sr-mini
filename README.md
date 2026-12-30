@@ -39,6 +39,12 @@ npm run build     # 型別檢查、單元測試、Web build、SW、itch.io ZIP�
 
 倉庫已包含 `wrangler.jsonc`（含 `assets.not_found_handling: "404-page"` 與 `previews: {}`）及 `public/_headers`（允許 itch.io iframe 嵌入的嚴格 CSP）。執行 `npm run build` 後直接以 Wrangler 部署 `dist/`。
 
+**安全換版與離線快取順序**：`dist/sw.js` 會把 `dist/index.html` 內所有帶雜湊的 `/assets/*`（`<script>`／`<link>`）鎖定進 `REQUIRED_HTML_REFS`；安裝時若 `/` 回傳仍引用舊資產的過期 HTML，SW 會中止安裝並刪除殘留新快取，保留舊版可離線啟動。外部代管或 CDN 分段發佈時，應依序：
+
+1. 先上傳新版雜湊 `/assets/*`，並於過渡期間**保留舊版雜湊 `/assets/*`**（不得立刻刪除，以免仍在啟動中的舊版用戶端抓取舊腳本失敗）。
+2. 再同步切換 `index.html` 與 `sw.js`（兩者皆為 `Cache-Control: no-cache`）。
+3. 確認新版穩定後，再按用戶端重載週期清理過期舊資產。
+
 ### itch.io HTML5 上傳
 
 執行 `npm run build` 後會於 `dist-itch/sr-mini-itch.zip` 產出**相對路徑、不含 Service Worker** 的獨立 HTML5 壓縮包。上傳至 itch.io 時勾選「This file will be played in the browser」，建議啟用 Mobile friendly 與 Fullscreen button。

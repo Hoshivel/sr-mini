@@ -19,6 +19,7 @@ import {
 import type { Locale, Messages } from "./i18n/messages.ts";
 import { SoundEngine } from "./render/audio.ts";
 import { BoardRenderer } from "./render/renderer.ts";
+import { PointerLock, shouldSuppressRepeatedButtonKey } from "./ui/input-guards.ts";
 import { ECOSYSTEM_LINKS, buildDemoUrl, buildOfficialPlayUrl } from "./ui/links.ts";
 import { loadSave, persistSave } from "./ui/storage.ts";
 import type { SaveData } from "./ui/storage.ts";
@@ -127,6 +128,7 @@ class SrMiniApp {
   private state: GameState;
   private selectedElement: ElementAction | null = "flame";
   private hoverTile: Pos | null = null;
+  private pointerLock = new PointerLock();
   private overlayMode: "title" | "stages" | "victory" | "defeat" | "none" = "title";
   private endlessSeed = 20261229;
   private lastFrame = 0;
@@ -270,6 +272,11 @@ class SrMiniApp {
 
     this.endTurnBtnEl = document.createElement("button");
     this.endTurnBtnEl.className = "sr-end-btn";
+    this.endTurnBtnEl.addEventListener("keydown", (e) => {
+      if (shouldSuppressRepeatedButtonKey(e)) {
+        e.preventDefault();
+      }
+    });
     this.endTurnBtnEl.addEventListener("click", () => {
       if (this.overlayMode !== "none" || this.state.phase !== "player") return;
       this.sound.unlock();
@@ -301,24 +308,46 @@ class SrMiniApp {
         this.hoverTile = null;
         return;
       }
+      if (!this.pointerLock.allowsMove(e)) return;
       this.hoverTile = this.renderer.screenToTile(e.clientX, e.clientY, this.state);
     });
 
-    this.canvas.addEventListener("pointerleave", () => {
+    this.canvas.addEventListener("pointerleave", (e) => {
+      if (!this.pointerLock.allowsMove(e)) return;
       this.hoverTile = null;
+    });
+
+    const releasePointer = (e: PointerEvent): void => {
+      const released = this.pointerLock.release(e.pointerId);
+      if (released && e.type === "pointercancel") {
+        this.hoverTile = null;
+      }
+    };
+    window.addEventListener("pointerup", releasePointer);
+    window.addEventListener("pointercancel", releasePointer);
+    this.canvas.addEventListener("lostpointercapture", releasePointer);
+    window.addEventListener("blur", () => {
+      this.pointerLock.reset();
     });
 
     this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
     this.canvas.addEventListener("pointerdown", (e) => {
       if (this.overlayMode !== "none" || this.state.phase !== "player") return;
+      if (!e.isPrimary) return;
       if (e.pointerType === "mouse" && e.button !== 0) {
-        if (e.button === 2 && this.selectedElement) {
+        if (!this.pointerLock.isLocked() && e.button === 2 && this.selectedElement) {
           this.selectedElement = null;
           this.sound.play("select");
           this.updateHud();
         }
         return;
+      }
+      if (!this.pointerLock.tryAcquire(e)) return;
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic PointerEvents or browsers without capture support still rely on window pointerup/pointercancel.
       }
       this.sound.unlock();
       const tile = this.renderer.screenToTile(e.clientX, e.clientY, this.state);
@@ -681,6 +710,8 @@ class SrMiniApp {
     this.overlayEl.classList.remove("hidden");
     this.overlayEl.setAttribute("role", "dialog");
     this.overlayEl.setAttribute("aria-modal", "true");
+    this.pointerLock.reset();
+    this.hoverTile = null;
     this.stageLayerEl.inert = true;
     this.stageLayerEl.setAttribute("aria-hidden", "true");
     card.replaceChildren();

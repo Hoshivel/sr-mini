@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { STAGES, canCastAt, castElement, createStateFromStage, getPlayer, previewAction } from "../src/engine/index.ts";
+import { PointerLock, shouldSuppressRepeatedButtonKey } from "../src/ui/input-guards.ts";
 import { ECOSYSTEM_LINKS, buildDemoUrl, buildOfficialPlayUrl } from "../src/ui/links.ts";
 
 test("createSvgIcon appends path elements to svg root", () => {
@@ -150,4 +151,64 @@ test("buildOfficialPlayUrl and buildDemoUrl generate valid localized URLs for al
       "https://github.com/Hoshivel/sr-demo",
     ],
   );
+});
+
+test("shouldSuppressRepeatedButtonKey blocks repeated Enter/Space while preserving first press", () => {
+  assert.equal(shouldSuppressRepeatedButtonKey({ key: "Enter", repeat: false }), false);
+  assert.equal(shouldSuppressRepeatedButtonKey({ key: "Enter", repeat: true }), true);
+  assert.equal(shouldSuppressRepeatedButtonKey({ key: " ", repeat: false }), false);
+  assert.equal(shouldSuppressRepeatedButtonKey({ key: " ", repeat: true }), true);
+  assert.equal(shouldSuppressRepeatedButtonKey({ key: "e", repeat: true }), false);
+  assert.equal(shouldSuppressRepeatedButtonKey({ key: "Tab", repeat: true }), false);
+});
+
+test("PointerLock enforces single primary pointer with accurate release and reset", () => {
+  const lock = new PointerLock();
+  assert.equal(lock.isLocked(), false);
+
+  // Non-primary pointer cannot acquire before or during active touch.
+  assert.equal(lock.tryAcquire({ isPrimary: false, pointerId: 2 }), false);
+  assert.equal(lock.isLocked(), false);
+
+  // Primary pointer acquires lock.
+  assert.equal(lock.tryAcquire({ isPrimary: true, pointerId: 1 }), true);
+  assert.equal(lock.isLocked(), true);
+  assert.equal(lock.allowsMove({ isPrimary: true, pointerId: 1 }), true);
+  assert.equal(lock.allowsMove({ isPrimary: false, pointerId: 2 }), false);
+
+  // Second finger (even if flagged isPrimary) is blocked while pointer 1 is held.
+  assert.equal(lock.tryAcquire({ isPrimary: false, pointerId: 2 }), false);
+  assert.equal(lock.tryAcquire({ isPrimary: true, pointerId: 3 }), false);
+
+  // Releasing a different pointer does not unlock pointer 1.
+  assert.equal(lock.release(2), false);
+  assert.equal(lock.isLocked(), true);
+
+  // Releasing active pointer unlocks for subsequent taps.
+  assert.equal(lock.release(1), true);
+  assert.equal(lock.isLocked(), false);
+  assert.equal(lock.tryAcquire({ isPrimary: true, pointerId: 2 }), true);
+  assert.equal(lock.isLocked(), true);
+
+  // Reset clears stuck lock (e.g., window blur or overlay open).
+  lock.reset();
+  assert.equal(lock.isLocked(), false);
+  assert.equal(lock.allowsMove({ isPrimary: true, pointerId: 9 }), true);
+  assert.equal(lock.allowsMove({ isPrimary: false, pointerId: 10 }), false);
+});
+
+test("main.ts wires button repeat suppression and pointerLock cleanup handlers", () => {
+  const mainSrc = fs.readFileSync(path.resolve("src/main.ts"), "utf8");
+  assert.match(mainSrc, /shouldSuppressRepeatedButtonKey\(e\)/, "End Turn button must suppress repeated Enter/Space");
+  assert.match(mainSrc, /this\.pointerLock\.tryAcquire\(e\)/, "pointerdown must acquire single-pointer lock");
+  assert.match(mainSrc, /window\.addEventListener\("pointerup", releasePointer\)/, "pointerup must release lock");
+  assert.match(mainSrc, /window\.addEventListener\("pointercancel", releasePointer\)/, "pointercancel must release lock");
+  assert.match(mainSrc, /lostpointercapture", releasePointer\)/, "lostpointercapture must release lock");
+  assert.match(mainSrc, /this\.pointerLock\.reset\(\);/, "blur and overlay open must reset lock");
+});
+
+test("check-dist.mjs validates REQUIRED_HTML_REFS against dist/index.html", () => {
+  const scriptSrc = fs.readFileSync(path.resolve("scripts/check-dist.mjs"), "utf8");
+  assert.match(scriptSrc, /REQUIRED_HTML_REFS/, "check-dist.mjs must validate REQUIRED_HTML_REFS");
+  assert.match(scriptSrc, /extractHtmlAssetRefs/, "check-dist.mjs must compare locked refs against dist/index.html");
 });

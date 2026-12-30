@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { extractBuildVersion, extractHtmlAssetRefs } from "./generate-sw.mjs";
 
 const distDir = path.resolve("dist");
 const itchZipPath = path.resolve("dist-itch/sr-mini-itch.zip");
@@ -89,21 +90,56 @@ function listZipEntries(buf) {
   return names;
 }
 
-// Verify every precache entry in sw.js exists on disk.
+// Verify every precache entry and locked HTML ref in sw.js matches dist/.
 const swBuf = requiredBuffers.get("sw.js");
 if (swBuf) {
   const swText = swBuf.toString("utf8");
   const arrMatch = swText.match(/const PRECACHE_URLS = (\[[\s\S]*?\]);/);
+  const reqMatch = swText.match(/const REQUIRED_HTML_REFS = (\[[\s\S]*?\]);/);
+  const buildVerMatch = swText.match(/const REQUIRED_BUILD_VERSION = (null|"[^"]*");/);
+  let precacheSet = new Set();
   if (!arrMatch) {
     errors.push("dist/sw.js is missing PRECACHE_URLS array");
   } else {
     const urls = JSON.parse(arrMatch[1]);
+    precacheSet = new Set(urls);
     for (const u of urls) {
       if (u === "/") continue;
       const rel = u.replace(/^\//, "");
       if (readFileOrNull(path.join(distDir, rel)) === null) {
         errors.push(`SW precache URL not found in dist/: ${u}`);
       }
+    }
+  }
+  if (!reqMatch) {
+    errors.push("dist/sw.js is missing REQUIRED_HTML_REFS array");
+  } else {
+    const lockedRefs = JSON.parse(reqMatch[1]);
+    if (lockedRefs.length === 0) {
+      errors.push("dist/sw.js REQUIRED_HTML_REFS must not be empty");
+    }
+    const indexHtmlBuf = requiredBuffers.get("index.html");
+    const indexHtmlText = indexHtmlBuf ? indexHtmlBuf.toString("utf8") : "";
+    const htmlRefs = extractHtmlAssetRefs(indexHtmlText);
+    const htmlRefSet = new Set(htmlRefs);
+    const lockedSet = new Set(lockedRefs);
+    for (const ref of lockedRefs) {
+      if (!precacheSet.has(ref)) {
+        errors.push(`SW REQUIRED_HTML_REFS entry missing from PRECACHE_URLS: ${ref}`);
+      }
+      if (!htmlRefSet.has(ref)) {
+        errors.push(`SW REQUIRED_HTML_REFS entry missing from dist/index.html: ${ref}`);
+      }
+    }
+    for (const ref of htmlRefs) {
+      if (!lockedSet.has(ref)) {
+        errors.push(`dist/index.html asset ref missing from SW REQUIRED_HTML_REFS: ${ref}`);
+      }
+    }
+    const embeddedBuildVer = extractBuildVersion(indexHtmlText);
+    const lockedBuildVer = buildVerMatch ? JSON.parse(buildVerMatch[1]) : undefined;
+    if (embeddedBuildVer !== null && lockedBuildVer !== embeddedBuildVer) {
+      errors.push(`SW REQUIRED_BUILD_VERSION (${lockedBuildVer}) does not match dist/index.html (${embeddedBuildVer})`);
     }
   }
 }
