@@ -4,7 +4,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { buildSwSource, extractBuildVersion, extractHtmlAssetRefs } from "../../scripts/generate-sw.mjs";
+import {
+  buildSwSource,
+  extractBuildVersion,
+  extractHtmlAssetRefs,
+  stampBuildVersion,
+} from "../../scripts/generate-sw.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -46,6 +51,7 @@ function createVariantBuild(distDir, targetDir, tag) {
 
   const nextJs = `index-${tag}.js`;
   const nextCss = `index-${tag}.css`;
+  const buildId = `e2e-${tag.toLowerCase()}-001`;
 
   const jsContent = `window.__SR_MINI_BUILD__=${JSON.stringify(tag)};\n` + fs.readFileSync(path.join(distDir, "assets", jsFile), "utf8");
   const cssContent = `/* ${tag} */\n` + fs.readFileSync(path.join(distDir, "assets", cssFile), "utf8");
@@ -64,12 +70,14 @@ function createVariantBuild(distDir, targetDir, tag) {
 
   let html = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
   html = html.replace(`/assets/${jsFile}`, `/assets/${nextJs}`).replace(`/assets/${cssFile}`, `/assets/${nextCss}`);
+  html = stampBuildVersion(html, buildId);
   fs.writeFileSync(path.join(targetDir, "index.html"), html, "utf8");
   files.set("/", { body: html, ext: ".html", cacheControl: "no-cache" });
   files.set("/index.html", { body: html, ext: ".html", cacheControl: "no-cache" });
 
   const requiredRefs = extractHtmlAssetRefs(html);
   const buildVer = extractBuildVersion(html);
+  assert.equal(buildVer, buildId, "variant HTML must carry stamped sr-mini-build version");
   const precacheUrls = ["/", `/assets/${nextCss}`, `/assets/${nextJs}`, "/favicon.svg", "/manifest.webmanifest"];
   const swSrc = buildSwSource(`ver${tag.toLowerCase()}000`, precacheUrls, requiredRefs, buildVer);
   fs.writeFileSync(path.join(targetDir, "sw.js"), swSrc, "utf8");
@@ -77,6 +85,7 @@ function createVariantBuild(distDir, targetDir, tag) {
 
   return {
     cacheName: `sr-mini-ver${tag.toLowerCase()}000`,
+    buildId,
     jsPath: `/assets/${nextJs}`,
     cssPath: `/assets/${nextCss}`,
     files,
@@ -89,12 +98,23 @@ function startServer(filesA, filesB) {
     const url = new URL(req.url || "/", "http://127.0.0.1");
     const pathname = url.pathname;
 
+    if (mode === "B-js-503" && pathname.endsWith(".js") && pathname.startsWith("/assets/")) {
+      res.writeHead(503, { "Content-Type": "text/plain" }).end("Service Unavailable");
+      return;
+    }
+
     let fileMap = filesA;
-    if (mode === "B") {
+    if (mode === "B" || mode === "B-js-503") {
       fileMap = filesB;
     } else if (mode === "B-split-brain") {
       // Stale A HTML served with 200 while new B SW and B assets all return 200.
       fileMap = pathname === "/" || pathname === "/index.html" ? filesA : filesB;
+    } else if (mode === "B-html-first") {
+      // New B HTML served while SW and assets still serve A (HTML-first partial rollout).
+      fileMap = pathname === "/" || pathname === "/index.html" ? filesB : filesA;
+    } else if (mode === "A-rollback-split-brain") {
+      // Rollback SW A served while "/" still returns B HTML.
+      fileMap = pathname === "/" || pathname === "/index.html" ? filesB : filesA;
     }
 
     const entry = fileMap.get(pathname);
@@ -177,6 +197,50 @@ async function readHudTurnAndAp(page) {
   });
 }
 
+async function assertOfflinePlayableTurn2(page, expectedBuild, expectedEndlessWave) {
+  await assertShellAndCanvas(page, expectedBuild);
+  await page.click(".sr-primary-btn");
+  await page.waitForSelector(".sr-overlay.hidden", { state: "attached" });
+  assert.match((await readHudTurnAndAp(page)).turnText, /1\/2/);
+  await page.click(".sr-end-btn");
+  await page.waitForTimeout(80);
+  const after = await readHudTurnAndAp(page);
+  assert.match(after.turnText, /2\/2/, `Expected Turn 2/2 on ${expectedBuild}, got ${after.turnText}`);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("sr-mini:save:v1") || "{}"));
+  assert.equal(saved.bestWave, expectedEndlessWave, `Expected saved progress wave ${expectedEndlessWave}`);
+}
+
+async function triggerFailedSwUpdate(page) {
+  return page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.getRegistration();
+    await reg.update();
+    const sw = reg.installing || reg.waiting;
+    if (!sw) return { sawInstalling: false, finalState: null, keys: await caches.keys() };
+    const finalState = await new Promise((resolve) => {
+      const done = () => resolve(sw.state);
+      if (sw.state === "redundant" || sw.state === "activated") return done();
+      sw.addEventListener("statechange", () => {
+        if (sw.state === "redundant" || sw.state === "activated") done();
+      });
+    });
+    return { sawInstalling: true, finalState, keys: await caches.keys() };
+  });
+}
+
+async function triggerCleanSwSwitch(page, expectedCache) {
+  return page.evaluate(async (targetCache) => {
+    const reg = await navigator.serviceWorker.getRegistration();
+    await reg.update();
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const keys = await caches.keys();
+      if (keys.length === 1 && keys[0] === targetCache) return keys;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    return caches.keys();
+  }, expectedCache);
+}
+
 async function main() {
   const distDir = path.resolve("dist");
 
@@ -192,7 +256,8 @@ async function main() {
   const browser = await chromium.launch({ headless: true, executablePath });
 
   try {
-    // 1 & 2: SW A->B split-brain abort and normal A->B transition at 1280 and 390.
+    // 1..6: SW split-brain upgrade, interrupted JS (503), HTML-first partial rollout,
+    // normal A->B, split-brain B->A rollback, synchronized B->A rollback, and 4-locale links.
     for (const vp of [
       { width: 1280, height: 800 },
       { width: 390, height: 844 },
@@ -204,63 +269,113 @@ async function main() {
 
       server.setMode("A");
       await waitForSwController(page, server.url);
+      await page.evaluate(() => {
+        localStorage.setItem(
+          "sr-mini:save:v1",
+          JSON.stringify({ clearedStages: { "stage-1": true }, parStages: { "stage-1": true }, bestWave: 7, locale: "zh-TW", muted: false }),
+        );
+      });
       await assertShellAndCanvas(page, "BuildA");
       assert.deepEqual(await page.evaluate(() => caches.keys()), [metaA.cacheName]);
 
       // Baseline offline boot for A.
       await ctx.setOffline(true);
       await page.reload({ waitUntil: "domcontentloaded" });
-      await assertShellAndCanvas(page, "BuildA");
+      await assertOfflinePlayableTurn2(page, "BuildA", 7);
 
-      // Split-brain: new SW B + new assets B 200, stale HTML A 200 -> SW B install must abort.
+      // (1) Split-brain upgrade: new SW B + new assets B 200, stale HTML A 200 -> SW B aborts.
       await ctx.setOffline(false);
       server.setMode("B-split-brain");
-      const splitResult = await page.evaluate(async () => {
-        const reg = await navigator.serviceWorker.getRegistration();
-        await reg.update();
-        const sw = reg.installing || reg.waiting;
-        if (!sw) return { sawInstalling: false, keys: await caches.keys() };
-        const finalState = await new Promise((resolve) => {
-          const done = () => resolve(sw.state);
-          if (sw.state === "redundant" || sw.state === "activated") return done();
-          sw.addEventListener("statechange", () => {
-            if (sw.state === "redundant" || sw.state === "activated") done();
-          });
-        });
-        return { sawInstalling: true, finalState, keys: await caches.keys() };
-      });
+      const splitResult = await triggerFailedSwUpdate(page);
       assert.equal(splitResult.sawInstalling, true, `SW B should have started installing at ${vp.width}px`);
       assert.equal(splitResult.finalState, "redundant", `SW B should abort to redundant at ${vp.width}px`);
       assert.deepEqual(splitResult.keys, [metaA.cacheName], `Partial B cache must be deleted at ${vp.width}px`);
-
-      // Offline reload still boots A cleanly.
       await ctx.setOffline(true);
       await page.reload({ waitUntil: "domcontentloaded" });
-      await assertShellAndCanvas(page, "BuildA");
-      assert.deepEqual(pageErrors, [], `Unexpected page errors during split-brain at ${vp.width}px`);
+      await assertOfflinePlayableTurn2(page, "BuildA", 7);
       console.log(`PASS [SW split-brain ${vp.width}x${vp.height}]: B aborted, A remained playable offline`);
 
-      // Normal A->B upgrade transitions cleanly and boots B offline.
+      // (2) Interrupted JS download (503) -> SW B aborts, A stays playable offline.
       await ctx.setOffline(false);
-      server.setMode("B");
-      const upgradeKeys = await page.evaluate(async (expectedCache) => {
-        const reg = await navigator.serviceWorker.getRegistration();
-        await reg.update();
-        const deadline = Date.now() + 8000;
-        while (Date.now() < deadline) {
-          const keys = await caches.keys();
-          if (keys.length === 1 && keys[0] === expectedCache) return keys;
-          await new Promise((r) => setTimeout(r, 80));
-        }
-        return caches.keys();
-      }, metaB.cacheName);
-      assert.deepEqual(upgradeKeys, [metaB.cacheName], `Expected only B cache after normal upgrade at ${vp.width}px`);
-
+      server.setMode("B-js-503");
+      const interrupted = await triggerFailedSwUpdate(page);
+      assert.equal(interrupted.sawInstalling, true, `SW B should attempt install on 503 at ${vp.width}px`);
+      assert.equal(interrupted.finalState, "redundant", `SW B must abort on JS 503 at ${vp.width}px`);
+      assert.deepEqual(interrupted.keys, [metaA.cacheName], `Interrupted B cache must be deleted at ${vp.width}px`);
       await ctx.setOffline(true);
       await page.reload({ waitUntil: "domcontentloaded" });
-      await assertShellAndCanvas(page, "BuildB");
-      assert.deepEqual(pageErrors, [], `Unexpected page errors after normal upgrade at ${vp.width}px`);
+      await assertOfflinePlayableTurn2(page, "BuildA", 7);
+      console.log(`PASS [SW interrupted JS 503 ${vp.width}x${vp.height}]: A remained playable offline`);
+
+      // (3) HTML-first partial rollout (server serves B HTML while SW remains A) -> A cache untouched.
+      await ctx.setOffline(false);
+      server.setMode("B-html-first");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await assertShellAndCanvas(page, "BuildA");
+      assert.deepEqual(await page.evaluate(() => caches.keys()), [metaA.cacheName]);
+      await ctx.setOffline(true);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await assertOfflinePlayableTurn2(page, "BuildA", 7);
+      console.log(`PASS [SW HTML-first partial rollout ${vp.width}x${vp.height}]: A cache stayed coherent`);
+
+      // (4) Normal A->B upgrade transitions cleanly and boots B offline.
+      await ctx.setOffline(false);
+      server.setMode("B");
+      const upgradeKeys = await triggerCleanSwSwitch(page, metaB.cacheName);
+      assert.deepEqual(upgradeKeys, [metaB.cacheName], `Expected only B cache after normal upgrade at ${vp.width}px`);
+      await ctx.setOffline(true);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await assertOfflinePlayableTurn2(page, "BuildB", 7);
       console.log(`PASS [SW normal A->B ${vp.width}x${vp.height}]: B activated and booted offline`);
+
+      // (5) Split-brain rollback (SW A rolled back before HTML B) -> SW A aborts, B stays playable offline.
+      await ctx.setOffline(false);
+      server.setMode("A-rollback-split-brain");
+      const rollbackSplit = await triggerFailedSwUpdate(page);
+      assert.equal(rollbackSplit.sawInstalling, true, `Rollback SW A should attempt install at ${vp.width}px`);
+      assert.equal(rollbackSplit.finalState, "redundant", `Rollback SW A must abort against B HTML at ${vp.width}px`);
+      assert.deepEqual(rollbackSplit.keys, [metaB.cacheName], `Split-brain rollback must preserve B cache at ${vp.width}px`);
+      await ctx.setOffline(true);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await assertOfflinePlayableTurn2(page, "BuildB", 7);
+      console.log(`PASS [SW split-brain rollback B->A ${vp.width}x${vp.height}]: A aborted, B remained playable offline`);
+
+      // (6) Synchronized rollback (HTML A + SW A + assets A) -> A activates and boots offline.
+      await ctx.setOffline(false);
+      server.setMode("A");
+      const rollbackKeys = await triggerCleanSwSwitch(page, metaA.cacheName);
+      assert.deepEqual(rollbackKeys, [metaA.cacheName], `Expected only A cache after synchronized rollback at ${vp.width}px`);
+      await ctx.setOffline(true);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await assertOfflinePlayableTurn2(page, "BuildA", 7);
+
+      // (7) Verify rendered official/demo links across all 4 locales in title overlay DOM.
+      const expectedPaths = { "zh-TW": "/", "zh-CN": "/zh-cn/", en: "/en/", ja: "/ja/" };
+      for (const [locale, expectedPath] of Object.entries(expectedPaths)) {
+        await page.evaluate((loc) => {
+          localStorage.setItem(
+            "sr-mini:save:v1",
+            JSON.stringify({ clearedStages: { "stage-1": true }, parStages: { "stage-1": true }, bestWave: 7, locale: loc, muted: false }),
+          );
+        }, locale);
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.waitForSelector(".sr-cta-links a");
+        const hrefs = await page.evaluate(() => [...document.querySelectorAll(".sr-cta-links a")].map((a) => a.href));
+        const parsedHrefs = hrefs.map((h) => new URL(h));
+        const uOff = parsedHrefs.find((u) => u.origin === "https://sr.hoshivel.com");
+        const uDemo = parsedHrefs.find((u) => u.origin === "https://demo.sr.hoshivel.com");
+        assert.ok(uOff, `Missing official link for ${locale}`);
+        assert.ok(uDemo, `Missing demo link for ${locale}`);
+        assert.equal(uOff.pathname, expectedPath);
+        assert.equal(uOff.searchParams.get("utm_source"), "sr_mini");
+        assert.equal(uOff.searchParams.get("utm_medium"), "in_game");
+        assert.equal(uOff.hash, "#play");
+        assert.equal(uDemo.searchParams.get("lang"), locale);
+        assert.equal(uDemo.searchParams.get("utm_source"), "sr_mini");
+      }
+
+      assert.deepEqual(pageErrors, [], `Unexpected page errors at ${vp.width}px`);
+      console.log(`PASS [SW rollback + 4-locale links ${vp.width}x${vp.height}]: verified`);
       await ctx.close();
     }
 

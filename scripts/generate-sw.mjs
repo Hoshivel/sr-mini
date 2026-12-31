@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const EXCLUDED = new Set(["sw.js", "_headers", "404.html", "index.html"]);
-const SW_LOGIC_VERSION = "sw-v4\n";
+const SW_LOGIC_VERSION = "sw-v5\n";
 
 export function stripHtmlComments(html) {
   let out = "";
@@ -54,22 +54,93 @@ export function extractHtmlAssetRefs(html) {
   return refs;
 }
 
+export function parseHtmlAttributes(attrText) {
+  const attrs = [];
+  const attrRe = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match;
+  while ((match = attrRe.exec(attrText)) !== null) {
+    attrs.push({
+      name: match[1].toLowerCase(),
+      value: (match[2] ?? match[3] ?? match[4] ?? "").trim(),
+    });
+  }
+  return attrs;
+}
+
+function splitHtmlCommentSegments(html) {
+  const segments = [];
+  let pos = 0;
+  while (pos < html.length) {
+    const start = html.indexOf("<!--", pos);
+    if (start < 0) {
+      segments.push({ comment: false, text: html.slice(pos) });
+      break;
+    }
+    if (start > pos) {
+      segments.push({ comment: false, text: html.slice(pos, start) });
+    }
+    const end = html.indexOf("-->", start + 4);
+    if (end < 0) {
+      segments.push({ comment: true, text: html.slice(start) });
+      break;
+    }
+    segments.push({ comment: true, text: html.slice(start, end + 3) });
+    pos = end + 3;
+  }
+  return segments;
+}
+
 export function extractBuildVersion(html) {
   const clean = stripHtmlComments(html);
-  const metaRe = /<meta\b([^>]*)>/gi;
-  const nameAttrRe = /(?:^|\s)name\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
-  const contentAttrRe = /(?:^|\s)content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+  const metaRe = /<meta\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
   let match;
   while ((match = metaRe.exec(clean)) !== null) {
-    const attrs = match[1];
-    const nameMatch = nameAttrRe.exec(attrs);
-    const name = (nameMatch?.[1] ?? nameMatch?.[2] ?? nameMatch?.[3] ?? "").trim().toLowerCase();
-    if (name !== "sr-mini-build") continue;
-    const contentMatch = contentAttrRe.exec(attrs);
-    const content = (contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? "").trim();
-    return content || null;
+    const attrs = parseHtmlAttributes(match[1]);
+    const nameAttr = attrs.find((a) => a.name === "name");
+    if (!nameAttr || nameAttr.value.toLowerCase() !== "sr-mini-build") continue;
+    const contentAttr = attrs.find((a) => a.name === "content");
+    return contentAttr && contentAttr.value ? contentAttr.value : null;
   }
   return null;
+}
+
+export function stripBuildVersionMeta(html) {
+  const metaLineRe = /[ \t]*<meta\b((?:"[^"]*"|'[^']*'|[^>"'])*)>\r?\n?/gi;
+  return splitHtmlCommentSegments(html)
+    .map((seg) => {
+      if (seg.comment) return seg.text;
+      return seg.text.replace(metaLineRe, (full, attrText) => {
+        const isBuildMeta = parseHtmlAttributes(attrText).some(
+          (a) => a.name === "name" && a.value.toLowerCase() === "sr-mini-build",
+        );
+        return isBuildMeta ? "" : full;
+      });
+    })
+    .join("");
+}
+
+export function stampBuildVersion(html, buildVersion) {
+  if (typeof buildVersion !== "string" || !buildVersion.trim()) {
+    throw new Error("buildVersion must be a non-empty string.");
+  }
+  const stripped = stripBuildVersionMeta(html);
+  const headCloseRe = /([ \t]*)<\/head>/i;
+  let stamped = false;
+  const out = splitHtmlCommentSegments(stripped)
+    .map((seg) => {
+      if (seg.comment || stamped) return seg.text;
+      const match = headCloseRe.exec(seg.text);
+      if (!match) return seg.text;
+      stamped = true;
+      const indent = match[1] ? `${match[1]}  ` : "  ";
+      const tag = `${indent}<meta name="sr-mini-build" content="${buildVersion.trim()}" />\n`;
+      return seg.text.slice(0, match.index) + tag + seg.text.slice(match.index);
+    })
+    .join("");
+  if (!stamped) {
+    throw new Error("HTML is missing </head> for sr-mini-build stamping.");
+  }
+  return out;
 }
 
 function inferRequiredHtmlRefs(precacheUrls) {
@@ -121,6 +192,8 @@ ${stripHtmlComments.toString()}
 ${normalizeAssetPath.toString()}
 
 ${extractHtmlAssetRefs.toString()}
+
+${parseHtmlAttributes.toString()}
 
 ${extractBuildVersion.toString()}
 
@@ -247,28 +320,51 @@ function generateSw() {
     .filter((rel) => !EXCLUDED.has(rel))
     .sort();
 
-  const hash = crypto.createHash("sha256");
-  hash.update(SW_LOGIC_VERSION);
   const indexHtmlPath = path.join(distDir, "index.html");
   let indexHtmlText = "";
   try {
-    const indexHtml = fs.readFileSync(indexHtmlPath);
-    indexHtmlText = indexHtml.toString("utf8");
-    hash.update("index.html");
-    hash.update(indexHtml);
+    indexHtmlText = fs.readFileSync(indexHtmlPath, "utf8");
   } catch (err) {
-    if (!err || err.code !== "ENOENT") {
-      throw err;
+    if (err && err.code === "ENOENT") {
+      throw new Error("dist/index.html does not exist; run vite build first.");
     }
+    throw err;
   }
-  const requiredHtmlRefs = extractHtmlAssetRefs(indexHtmlText);
+
+  const strippedIndexHtml = stripBuildVersionMeta(indexHtmlText);
+  const fileBuffers = new Map();
+  for (const rel of files) {
+    fileBuffers.set(rel, fs.readFileSync(path.join(distDir, rel)));
+  }
+
+  // Compute deterministic build version over stripped HTML + all precached files so repeated runs are idempotent.
+  const buildHash = crypto.createHash("sha256");
+  buildHash.update(SW_LOGIC_VERSION);
+  buildHash.update("index.html");
+  buildHash.update(Buffer.from(strippedIndexHtml, "utf8"));
+  for (const rel of files) {
+    buildHash.update(rel);
+    buildHash.update(fileBuffers.get(rel));
+  }
+  const requiredBuildVersion = buildHash.digest("hex").slice(0, 12);
+  const stampedHtml = stampBuildVersion(strippedIndexHtml, requiredBuildVersion);
+  fs.writeFileSync(indexHtmlPath, stampedHtml, "utf8");
+
+  const requiredHtmlRefs = extractHtmlAssetRefs(stampedHtml);
   if (requiredHtmlRefs.length === 0) {
     throw new Error("dist/index.html contains no /assets/ script or link references to lock into sw.js.");
   }
-  const requiredBuildVersion = extractBuildVersion(indexHtmlText);
+  if (extractBuildVersion(stampedHtml) !== requiredBuildVersion) {
+    throw new Error("Failed to stamp deterministic sr-mini-build version into dist/index.html.");
+  }
+
+  const hash = crypto.createHash("sha256");
+  hash.update(SW_LOGIC_VERSION);
+  hash.update("index.html");
+  hash.update(Buffer.from(stampedHtml, "utf8"));
   for (const rel of files) {
     hash.update(rel);
-    hash.update(fs.readFileSync(path.join(distDir, rel)));
+    hash.update(fileBuffers.get(rel));
   }
   const version = hash.digest("hex").slice(0, 12);
   const precacheUrls = ["/", ...files.map((rel) => `/${rel}`)];
@@ -285,7 +381,7 @@ function generateSw() {
     "utf8",
   );
   console.log(
-    `Generated dist/sw.js (cache sr-mini-${version}, ${precacheUrls.length} precached entries, ${requiredHtmlRefs.length} locked HTML refs)`,
+    `Generated dist/sw.js (cache sr-mini-${version}, build ${requiredBuildVersion}, ${precacheUrls.length} precached entries, ${requiredHtmlRefs.length} locked HTML refs)`,
   );
 }
 

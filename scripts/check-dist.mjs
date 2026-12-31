@@ -138,7 +138,11 @@ if (swBuf) {
     }
     const embeddedBuildVer = extractBuildVersion(indexHtmlText);
     const lockedBuildVer = buildVerMatch ? JSON.parse(buildVerMatch[1]) : undefined;
-    if (embeddedBuildVer !== null && lockedBuildVer !== embeddedBuildVer) {
+    if (embeddedBuildVer === null) {
+      errors.push('dist/index.html is missing <meta name="sr-mini-build"> build version tag');
+    } else if (lockedBuildVer === null || lockedBuildVer === undefined) {
+      errors.push("dist/sw.js must lock a non-null REQUIRED_BUILD_VERSION matching dist/index.html");
+    } else if (lockedBuildVer !== embeddedBuildVer) {
       errors.push(`SW REQUIRED_BUILD_VERSION (${lockedBuildVer}) does not match dist/index.html (${embeddedBuildVer})`);
     }
   }

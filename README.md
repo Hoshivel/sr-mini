@@ -39,11 +39,11 @@ npm run build     # 型別檢查、單元測試、Web build、SW、itch.io ZIP�
 
 倉庫已包含 `wrangler.jsonc`（含 `assets.not_found_handling: "404-page"` 與 `previews: {}`）及 `public/_headers`（允許 itch.io iframe 嵌入的嚴格 CSP）。執行 `npm run build` 後直接以 Wrangler 部署 `dist/`。
 
-**安全換版與離線快取順序**：`dist/sw.js` 會把 `dist/index.html` 內所有帶雜湊的 `/assets/*`（`<script>`／`<link>`）鎖定進 `REQUIRED_HTML_REFS`；安裝時若 `/` 回傳仍引用舊資產的過期 HTML，SW 會中止安裝並刪除殘留新快取，保留舊版可離線啟動。外部代管或 CDN 分段發佈時，應依序：
+**安全換版、回退順序與離線快取保護**：建置時 `scripts/generate-sw.mjs` 會同時在 `dist/index.html` 寫入決定性 `<meta name="sr-mini-build" content="...">`，並於 `dist/sw.js` 鎖定 `REQUIRED_HTML_REFS`（所有帶雜湊的 `/assets/*` `<script>`／`<link>`）與非空的 `REQUIRED_BUILD_VERSION`。安裝時先抓取 `/` 核對資源清單與建置版本，不符即中止安裝並刪除殘留新快取，確保舊版可持續離線啟動。外部代管或 CDN 分段發佈與回退時，應依序：
 
-1. 先上傳新版雜湊 `/assets/*`，並於過渡期間**保留舊版雜湊 `/assets/*`**（不得立刻刪除，以免仍在啟動中的舊版用戶端抓取舊腳本失敗）。
-2. 再同步切換 `index.html` 與 `sw.js`（兩者皆為 `Cache-Control: no-cache`）。
-3. 確認新版穩定後，再按用戶端重載週期清理過期舊資產。
+1. **正向發佈**：先上傳新版雜湊 `/assets/*`，過渡期間**保留舊版雜湊 `/assets/*`**（至少覆蓋用戶端一次完整重載週期，避免仍在啟動中的舊版用戶端抓取舊腳本失敗），再同步切換 `index.html` 與 `sw.js`（兩者皆為 `Cache-Control: no-cache`）。
+2. **安全回退（Rollback）**：在 `sw-v4+` 之間雙向切換時皆會驗證 `REQUIRED_HTML_REFS`，自 `sw-v5+` 起進一步強制鎖定非空 `REQUIRED_BUILD_VERSION`；建議同步切回目標版的 `index.html` 與 `sw.js`，且**回退期間保留新舊兩版 `/assets/*`**。若需跨回更早（未含 HTML 清單驗證）的舊版 `sw.js`，必須**先切回舊版 `index.html`，確認邊緣快取生效後再切回舊版 `sw.js`**，避免舊版 SW 誤快取仍指向新版腳本的首頁。
+3. **清理過期資產**：確認目標版本穩定且過渡期結束後，再清理不再被任何線上首頁引用的過期 `/assets/*`。
 
 ### itch.io HTML5 上傳
 
