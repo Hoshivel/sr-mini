@@ -361,16 +361,15 @@ async function main() {
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForSelector(".sr-cta-links a");
         const hrefs = await page.evaluate(() => [...document.querySelectorAll(".sr-cta-links a")].map((a) => a.href));
-        const official = hrefs.find((h) => h.startsWith("https://sr.hoshivel.com"));
-        const demo = hrefs.find((h) => h.startsWith("https://demo.sr.hoshivel.com"));
-        assert.ok(official, `Missing official link for ${locale}`);
-        assert.ok(demo, `Missing demo link for ${locale}`);
-        const uOff = new URL(official);
+        const parsedHrefs = hrefs.map((h) => new URL(h));
+        const uOff = parsedHrefs.find((u) => u.origin === "https://sr.hoshivel.com");
+        const uDemo = parsedHrefs.find((u) => u.origin === "https://demo.sr.hoshivel.com");
+        assert.ok(uOff, `Missing official link for ${locale}`);
+        assert.ok(uDemo, `Missing demo link for ${locale}`);
         assert.equal(uOff.pathname, expectedPath);
         assert.equal(uOff.searchParams.get("utm_source"), "sr_mini");
         assert.equal(uOff.searchParams.get("utm_medium"), "in_game");
         assert.equal(uOff.hash, "#play");
-        const uDemo = new URL(demo);
         assert.equal(uDemo.searchParams.get("lang"), locale);
         assert.equal(uDemo.searchParams.get("utm_source"), "sr_mini");
       }
