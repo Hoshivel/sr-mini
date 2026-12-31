@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { buildSwSource, extractBuildVersion, extractHtmlAssetRefs } from "../scripts/generate-sw.mjs";
+import {
+  buildSwSource,
+  extractBuildVersion,
+  extractHtmlAssetRefs,
+  stampBuildVersion,
+  stripBuildVersionMeta,
+} from "../scripts/generate-sw.mjs";
 
 const ORIGIN = "https://mini.example";
 
@@ -558,4 +564,247 @@ test("SW normal A→B update with relative ./assets/ refs succeeds and boots off
   assert.equal((await swV2.dispatchFetch("/", { mode: "navigate" })).res.body, htmlV2);
   assert.equal((await swV2.dispatchFetch("/assets/index-v2.js", { mode: "no-cors" })).res.body, "/*v2*/");
   assert.equal((await swV2.dispatchFetch("/assets/index-v2.css", { mode: "no-cors" })).res.body, "/*v2-css*/");
+});
+
+test("stampBuildVersion is idempotent and embeds a non-null extractable sr-mini-build tag", () => {
+  const rawHtml = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Test</title>
+  </head>
+  <body><script type="module" src="/assets/index-a.js"></script></body>
+</html>`;
+  const once = stampBuildVersion(rawHtml, "build123456a");
+  const twice = stampBuildVersion(once, "build123456a");
+  assert.equal(twice, once, "stampBuildVersion must be idempotent across repeated runs");
+  assert.equal(extractBuildVersion(once), "build123456a");
+  assert.equal(stripBuildVersionMeta(once), rawHtml);
+
+  const restamped = stampBuildVersion(once, "build999999b");
+  assert.equal(extractBuildVersion(restamped), "build999999b");
+  assert.equal((restamped.match(/name="sr-mini-build"/g) ?? []).length, 1);
+
+  assert.throws(() => stampBuildVersion("<html><body>no head</body></html>", "abc123"), /missing <\/head>/);
+  assert.throws(() => stampBuildVersion("<html><!-- </head> --><body>only commented head</body></html>", "abc123"), /missing <\/head>/);
+  assert.throws(() => stampBuildVersion(rawHtml, "   "), /non-empty/);
+});
+
+test("stripBuildVersionMeta and stampBuildVersion skip HTML comments and respect real attribute boundaries", () => {
+  const trickyHtml = `<!doctype html>
+<html>
+  <head>
+    <!-- <meta name="sr-mini-build" content="commented-1"> -->
+    <!-- <meta name="sr-mini-build" content="commented-no-gt" -->
+    <!-- </head> -->
+    <meta data-name="sr-mini-build" content="keep-data-name" />
+    <meta name="description" content="name=sr-mini-build should stay" />
+    <META NAME=" sr-mini-build " CONTENT="old-spaced" />
+    <meta name='sr-mini-build' content='old-single'>
+    <meta name=sr-mini-build content=old-unquoted>
+  </head>
+  <body><script type="module" src="/assets/index-a.js"></script></body>
+</html>`;
+
+  const stamped = stampBuildVersion(trickyHtml, "new-ver-777");
+  assert.equal(extractBuildVersion(stamped), "new-ver-777");
+  assert.equal(stampBuildVersion(stamped, "new-ver-777"), stamped, "tricky HTML stamping must be idempotent");
+  assert.ok(stamped.includes('<!-- <meta name="sr-mini-build" content="commented-1"> -->'), "must preserve commented meta");
+  assert.ok(stamped.includes('<!-- <meta name="sr-mini-build" content="commented-no-gt" -->'), "must not eat comment terminator");
+  assert.ok(stamped.includes("<!-- </head> -->"), "must preserve commented </head>");
+  assert.ok(stamped.includes('<meta data-name="sr-mini-build" content="keep-data-name" />'), "must preserve data-name attr");
+  assert.ok(stamped.includes('<meta name="description" content="name=sr-mini-build should stay" />'), "must preserve description content");
+  assert.equal(stamped.includes("old-spaced"), false, "must strip spaced uppercase meta");
+  assert.equal(stamped.includes("old-single"), false, "must strip single-quoted meta");
+  assert.equal(stamped.includes("old-unquoted"), false, "must strip unquoted meta");
+});
+
+test("SW rejects mismatched build version in both upgrade and rollback even when asset filenames are identical", async () => {
+  const sharedStore = new Map();
+  const baseHtml =
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/index-same.css"></head><body><script type="module" src="/assets/index-same.js"></script></body></html>';
+  const htmlA = stampBuildVersion(baseHtml, "ver-a-000001");
+  const htmlB = stampBuildVersion(baseHtml, "ver-b-000002");
+
+  let servedHtml = htmlA;
+  const serverFetch = async (req) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/") return makeResponse(servedHtml, { contentType: "text/html; charset=utf-8" });
+    if (u.pathname === "/assets/index-same.js") return makeResponse("/*same*/", { contentType: "application/javascript" });
+    if (u.pathname === "/assets/index-same.css") return makeResponse("/*same-css*/", { contentType: "text/css" });
+    if (u.pathname === "/favicon.svg") return makeResponse("<svg/>", { contentType: "image/svg+xml" });
+    return makeResponse("Not Found", { status: 404, contentType: "text/plain" });
+  };
+
+  const swA = createSwHarness({
+    version: "samever-a001",
+    precacheUrls: ["/", "/assets/index-same.css", "/assets/index-same.js", "/favicon.svg"],
+    requiredHtmlRefs: ["/assets/index-same.css", "/assets/index-same.js"],
+    requiredBuildVersion: "ver-a-000001",
+    sharedStore,
+    fetchImpl: serverFetch,
+  });
+  await swA.dispatchLifecycle("install");
+  await swA.dispatchLifecycle("activate");
+
+  // Upgrade with identical asset names but stale HTML build version A -> must reject.
+  const swB = createSwHarness({
+    version: "samever-b002",
+    precacheUrls: ["/", "/assets/index-same.css", "/assets/index-same.js", "/favicon.svg"],
+    requiredHtmlRefs: ["/assets/index-same.css", "/assets/index-same.js"],
+    requiredBuildVersion: "ver-b-000002",
+    sharedStore,
+    fetchImpl: serverFetch,
+  });
+  await assert.rejects(() => swB.dispatchLifecycle("install"), /does not match SW asset manifest/);
+  assert.equal(sharedStore.has("sr-mini-samever-b002"), false);
+  assert.equal(sharedStore.has("sr-mini-samever-a001"), true);
+
+  // Synchronized upgrade to B succeeds.
+  servedHtml = htmlB;
+  const swB2 = createSwHarness({
+    version: "samever-b002",
+    precacheUrls: ["/", "/assets/index-same.css", "/assets/index-same.js", "/favicon.svg"],
+    requiredHtmlRefs: ["/assets/index-same.css", "/assets/index-same.js"],
+    requiredBuildVersion: "ver-b-000002",
+    sharedStore,
+    fetchImpl: serverFetch,
+  });
+  await swB2.dispatchLifecycle("install");
+  await swB2.dispatchLifecycle("activate");
+  assert.equal(sharedStore.has("sr-mini-samever-b002"), true);
+  assert.equal(sharedStore.has("sr-mini-samever-a001"), false);
+
+  // Rollback SW A while server still serves HTML B -> must reject and preserve B.
+  const swARollbackSplit = createSwHarness({
+    version: "samever-a001",
+    precacheUrls: ["/", "/assets/index-same.css", "/assets/index-same.js", "/favicon.svg"],
+    requiredHtmlRefs: ["/assets/index-same.css", "/assets/index-same.js"],
+    requiredBuildVersion: "ver-a-000001",
+    sharedStore,
+    fetchImpl: serverFetch,
+  });
+  await assert.rejects(() => swARollbackSplit.dispatchLifecycle("install"), /does not match SW asset manifest/);
+  assert.equal(sharedStore.has("sr-mini-samever-b002"), true);
+  assert.equal(sharedStore.has("sr-mini-samever-a001"), false);
+});
+
+test("SW preserves coherent offline boot across interrupted JS 503, HTML-first rollout, and split/sync rollback", async () => {
+  const sharedStore = new Map();
+  let mode = "A";
+
+  const htmlA = stampBuildVersion(
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/index-A.css"></head><body><script type="module" src="/assets/index-A.js"></script></body></html>',
+    "build-a-1001",
+  );
+  const htmlB = stampBuildVersion(
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/index-B.css"></head><body><script type="module" src="/assets/index-B.js"></script></body></html>',
+    "build-b-2002",
+  );
+
+  const serverFetch = async (req) => {
+    if (mode === "offline") throw new TypeError("Failed to fetch");
+    const u = new URL(req.url);
+    if (mode === "A") {
+      if (u.pathname === "/") return makeResponse(htmlA, { contentType: "text/html; charset=utf-8" });
+      if (u.pathname === "/assets/index-A.js") return makeResponse("/*A*/", { contentType: "application/javascript" });
+      if (u.pathname === "/assets/index-A.css") return makeResponse("/*A-css*/", { contentType: "text/css" });
+      if (u.pathname === "/favicon.svg") return makeResponse("<svg>A</svg>", { contentType: "image/svg+xml" });
+    }
+    if (mode === "B-js-503") {
+      if (u.pathname === "/") return makeResponse(htmlB, { contentType: "text/html; charset=utf-8" });
+      if (u.pathname === "/assets/index-B.js") return makeResponse("unavailable", { status: 503, contentType: "text/plain" });
+      if (u.pathname === "/assets/index-B.css") return makeResponse("/*B-css*/", { contentType: "text/css" });
+      if (u.pathname === "/favicon.svg") return makeResponse("<svg>B</svg>", { contentType: "image/svg+xml" });
+    }
+    if (mode === "B-html-first") {
+      if (u.pathname === "/") return makeResponse(htmlB, { contentType: "text/html; charset=utf-8" });
+      if (u.pathname === "/assets/index-A.js") return makeResponse("/*A*/", { contentType: "application/javascript" });
+      if (u.pathname === "/assets/index-A.css") return makeResponse("/*A-css*/", { contentType: "text/css" });
+      if (u.pathname === "/favicon.svg") return makeResponse("<svg>A</svg>", { contentType: "image/svg+xml" });
+    }
+    if (mode === "B") {
+      if (u.pathname === "/") return makeResponse(htmlB, { contentType: "text/html; charset=utf-8" });
+      if (u.pathname === "/assets/index-B.js") return makeResponse("/*B*/", { contentType: "application/javascript" });
+      if (u.pathname === "/assets/index-B.css") return makeResponse("/*B-css*/", { contentType: "text/css" });
+      if (u.pathname === "/favicon.svg") return makeResponse("<svg>B</svg>", { contentType: "image/svg+xml" });
+    }
+    if (mode === "A-rollback-split-brain") {
+      if (u.pathname === "/") return makeResponse(htmlB, { contentType: "text/html; charset=utf-8" });
+      if (u.pathname === "/assets/index-A.js") return makeResponse("/*A*/", { contentType: "application/javascript" });
+      if (u.pathname === "/assets/index-A.css") return makeResponse("/*A-css*/", { contentType: "text/css" });
+      if (u.pathname === "/favicon.svg") return makeResponse("<svg>A</svg>", { contentType: "image/svg+xml" });
+    }
+    return makeResponse("Not Found", { status: 404, contentType: "text/plain" });
+  };
+
+  const makeSwA = () =>
+    createSwHarness({
+      version: "rollver-a101",
+      precacheUrls: ["/", "/assets/index-A.css", "/assets/index-A.js", "/favicon.svg"],
+      requiredHtmlRefs: ["/assets/index-A.css", "/assets/index-A.js"],
+      requiredBuildVersion: "build-a-1001",
+      sharedStore,
+      fetchImpl: serverFetch,
+    });
+  const makeSwB = () =>
+    createSwHarness({
+      version: "rollver-b202",
+      precacheUrls: ["/", "/assets/index-B.css", "/assets/index-B.js", "/favicon.svg"],
+      requiredHtmlRefs: ["/assets/index-B.css", "/assets/index-B.js"],
+      requiredBuildVersion: "build-b-2002",
+      sharedStore,
+      fetchImpl: serverFetch,
+    });
+
+  // Install & activate A.
+  const swA = makeSwA();
+  await swA.dispatchLifecycle("install");
+  await swA.dispatchLifecycle("activate");
+
+  // 1) Interrupted JS download (503) during B install -> aborts & deletes B cache, A boots offline.
+  mode = "B-js-503";
+  const swBInterrupted = makeSwB();
+  await assert.rejects(() => swBInterrupted.dispatchLifecycle("install"), /Invalid precache response/);
+  assert.equal(swBInterrupted.skipWaitingCalled, false);
+  assert.equal(sharedStore.has("sr-mini-rollver-b202"), false);
+  assert.equal(sharedStore.has("sr-mini-rollver-a101"), true);
+
+  // 2) HTML-first partial rollout while SW A is active -> navigate serves cached A HTML without overwriting cache.
+  mode = "B-html-first";
+  const navDuringPartial = await swA.dispatchFetch("/", { mode: "navigate" });
+  assert.equal(navDuringPartial.res.body, htmlA);
+
+  mode = "offline";
+  assert.equal((await swA.dispatchFetch("/", { mode: "navigate" })).res.body, htmlA);
+  assert.equal((await swA.dispatchFetch("/assets/index-A.js", { mode: "no-cors" })).res.body, "/*A*/");
+
+  // 3) Full upgrade to B succeeds.
+  mode = "B";
+  const swB = makeSwB();
+  await swB.dispatchLifecycle("install");
+  await swB.dispatchLifecycle("activate");
+  assert.equal(sharedStore.has("sr-mini-rollver-a101"), false);
+  assert.equal(sharedStore.has("sr-mini-rollver-b202"), true);
+
+  // 4) Split-brain rollback (SW A served while / is still HTML B) -> aborts, B remains offline-playable.
+  mode = "A-rollback-split-brain";
+  const swARollbackBad = makeSwA();
+  await assert.rejects(() => swARollbackBad.dispatchLifecycle("install"), /does not match SW asset manifest/);
+  assert.equal(sharedStore.has("sr-mini-rollver-a101"), false);
+  assert.equal(sharedStore.has("sr-mini-rollver-b202"), true);
+  mode = "offline";
+  assert.equal((await swB.dispatchFetch("/", { mode: "navigate" })).res.body, htmlB);
+  assert.equal((await swB.dispatchFetch("/assets/index-B.js", { mode: "no-cors" })).res.body, "/*B*/");
+
+  // 5) Synchronized rollback to A succeeds and boots A offline cleanly.
+  mode = "A";
+  const swARollbackGood = makeSwA();
+  await swARollbackGood.dispatchLifecycle("install");
+  await swARollbackGood.dispatchLifecycle("activate");
+  assert.equal(sharedStore.has("sr-mini-rollver-b202"), false);
+  assert.equal(sharedStore.has("sr-mini-rollver-a101"), true);
+  mode = "offline";
+  assert.equal((await swARollbackGood.dispatchFetch("/", { mode: "navigate" })).res.body, htmlA);
+  assert.equal((await swARollbackGood.dispatchFetch("/assets/index-A.js", { mode: "no-cors" })).res.body, "/*A*/");
 });
