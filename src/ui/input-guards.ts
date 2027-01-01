@@ -16,6 +16,13 @@ export function shouldSuppressRepeatedButtonKey(e: RepeatedKeyLike): boolean {
   return e.repeat && (e.key === "Enter" || e.key === " ");
 }
 
+// A primary pointer can still use a pen barrel button or eraser. Only
+// the tip, a touch, or a left click on its own can act on the board.
+export function boardPress(e: Pick<PointerEvent, "button" | "buttons">): "play" | "cancel" | "ignore" {
+  if (e.button === 2) return "cancel";
+  return e.button === 0 && e.buttons === 1 ? "play" : "ignore";
+}
+
 /**
  * Tracks a single active primary pointer so secondary touch points cannot
  * trigger duplicate board casts, move previews, or accidental turn advances.

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { STAGES, canCastAt, castElement, createStateFromStage, getPlayer, previewAction } from "../src/engine/index.ts";
-import { PointerLock, shouldSuppressRepeatedButtonKey } from "../src/ui/input-guards.ts";
+import { boardPress, PointerLock, shouldSuppressRepeatedButtonKey } from "../src/ui/input-guards.ts";
 import { ECOSYSTEM_LINKS, buildDemoUrl, buildOfficialPlayUrl } from "../src/ui/links.ts";
 
 test("createSvgIcon appends path elements to svg root", () => {
@@ -90,14 +90,17 @@ test("Stage 3 vine self-tile cast is legal, safe for player, and matches preview
   assert.equal(playerAfter.rootedTurns, 0);
 });
 
-test("main.ts guards non-primary mouse buttons, e.repeat, overlay hotkeys, self-tile precedence, and modal inert", () => {
+test("board actions distinguish tip, barrel, eraser, auxiliary and chorded buttons", () => {
+  assert.equal(boardPress({ button: 0, buttons: 1 }), "play");
+  assert.equal(boardPress({ button: 2, buttons: 2 }), "cancel");
+  assert.equal(boardPress({ button: 5, buttons: 32 }), "ignore");
+  assert.equal(boardPress({ button: 1, buttons: 4 }), "ignore");
+  assert.equal(boardPress({ button: 0, buttons: 3 }), "ignore");
+});
+
+test("main.ts guards e.repeat, overlay hotkeys, self-tile precedence, and modal inert", () => {
   const mainSrc = fs.readFileSync(path.resolve("src/main.ts"), "utf8");
   assert.match(mainSrc, /contextmenu", \(e\) => e\.preventDefault\(\)/, "canvas must suppress contextmenu");
-  assert.match(
-    mainSrc,
-    /if \(e\.pointerType === "mouse" && e\.button !== 0\)[\s\S]{0,200}e\.button === 2 && this\.selectedElement[\s\S]{0,160}return;/,
-    "pointerdown must ignore non-primary mouse buttons and only deselect on right-click",
-  );
   const castIdx = mainSrc.indexOf("if (canCastAt(this.state, this.selectedElement, tile.x, tile.y))");
   const selfIdx = mainSrc.indexOf("if (player && player.x === tile.x && player.y === tile.y)");
   assert.ok(castIdx > -1 && selfIdx > -1 && castIdx < selfIdx, "canCastAt must be checked before self-tile deselect");

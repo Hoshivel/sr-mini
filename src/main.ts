@@ -19,7 +19,7 @@ import {
 import type { Locale, Messages } from "./i18n/messages.ts";
 import { SoundEngine } from "./render/audio.ts";
 import { BoardRenderer } from "./render/renderer.ts";
-import { PointerLock, shouldSuppressRepeatedButtonKey } from "./ui/input-guards.ts";
+import { boardPress, PointerLock, shouldSuppressRepeatedButtonKey } from "./ui/input-guards.ts";
 import { ECOSYSTEM_LINKS, buildDemoUrl, buildOfficialPlayUrl } from "./ui/links.ts";
 import { loadSave, persistSave } from "./ui/storage.ts";
 import type { SaveData } from "./ui/storage.ts";
@@ -335,8 +335,9 @@ class SrMiniApp {
     this.canvas.addEventListener("pointerdown", (e) => {
       if (this.overlayMode !== "none" || this.state.phase !== "player") return;
       if (!e.isPrimary) return;
-      if (e.pointerType === "mouse" && e.button !== 0) {
-        if (!this.pointerLock.isLocked() && e.button === 2 && this.selectedElement) {
+      const press = boardPress(e);
+      if (press !== "play") {
+        if (!this.pointerLock.isLocked() && press === "cancel" && this.selectedElement) {
           this.selectedElement = null;
           this.sound.play("select");
           this.updateHud();
