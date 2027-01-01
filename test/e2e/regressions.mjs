@@ -394,6 +394,35 @@ async function main() {
       await page.waitForSelector(".sr-overlay.hidden", { state: "attached" });
       assert.match((await readHudTurnAndAp(page)).turnText, /1\/2/);
 
+      // A pen's barrel button is a secondary click even for a primary pointer.
+      const tile = tileScreenPos(vp.width, vp.height, 1, 0);
+      const presses = await page.evaluateHandle(() => {
+        const seen = [];
+        document.querySelector("canvas").addEventListener("pointerdown", (e) => {
+          seen.push([e.pointerType, e.button]);
+        });
+        return seen;
+      });
+      await page.mouse.click(tile.x, tile.y, { button: "right" });
+      assert.equal((await readHudTurnAndAp(page)).apOn, 2, "right-click must not cast");
+      assert.equal(await page.locator(".sr-elem-btn.active").count(), 0, "right-click must deselect");
+      await page.keyboard.press("1");
+      const pen = async (button, buttons) => {
+        const event = { ...tile, pointerType: "pen", button, clickCount: 1 };
+        await cdp.send("Input.dispatchMouseEvent", { ...event, type: "mousePressed", buttons, force: 0.5 });
+        await cdp.send("Input.dispatchMouseEvent", { ...event, type: "mouseReleased", buttons: 0 });
+      };
+      await pen("right", 2);
+      assert.equal((await readHudTurnAndAp(page)).apOn, 2, "barrel button must not cast");
+      assert.equal(await page.locator(".sr-elem-btn.active").count(), 0, "barrel button must deselect");
+      await page.keyboard.press("1");
+      await pen("left", 1);
+      assert.deepEqual(await presses.jsonValue(), [["mouse", 2], ["pen", 2], ["pen", 0]]);
+      await presses.dispose();
+      assert.equal((await readHudTurnAndAp(page)).apOn, 1, "pen tip must still cast after barrel click");
+      console.log(`PASS [Pen ${vp.width}x${vp.height}]: barrel cancels, tip casts once`);
+      await page.click(".sr-top-actions button:nth-child(2)");
+
       // Hold Enter with trusted CDP autoRepeat events.
       await page.focus(".sr-end-btn");
       await cdp.send("Input.dispatchKeyEvent", {
