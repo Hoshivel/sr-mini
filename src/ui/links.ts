@@ -23,8 +23,18 @@ export function buildDemoUrl(locale: Locale, source = "sr_mini", medium = "in_ga
   return url.toString();
 }
 
-export const ECOSYSTEM_LINKS = [
-  { id: "mc", href: "https://github.com/Hoshivel/sr-mc" },
-  { id: "wallpaper", href: "https://github.com/Hoshivel/sr-wallpaper" },
-  { id: "demo", href: "https://github.com/Hoshivel/sr-demo" },
-] as const;
+export type EcosystemLinkId = "mc" | "wallpaper" | "demo";
+
+export interface EcosystemLink {
+  readonly id: EcosystemLinkId;
+  readonly href: string;
+}
+
+// sr-demo is a private repository; route players to the public playable demo with current locale.
+export function buildEcosystemLinks(locale: Locale): readonly EcosystemLink[] {
+  return [
+    { id: "mc", href: "https://github.com/Hoshivel/sr-mc" },
+    { id: "wallpaper", href: "https://github.com/Hoshivel/sr-wallpaper" },
+    { id: "demo", href: buildDemoUrl(locale) },
+  ];
+}

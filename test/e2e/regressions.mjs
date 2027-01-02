@@ -372,6 +372,28 @@ async function main() {
         assert.equal(uOff.hash, "#play");
         assert.equal(uDemo.searchParams.get("lang"), locale);
         assert.equal(uDemo.searchParams.get("utm_source"), "sr_mini");
+        const ecoHrefs = await page.evaluate(() => [...document.querySelectorAll(".sr-eco-links a")].map((a) => a.href));
+        assert.equal(ecoHrefs.length, 3, `Expected 3 ecosystem links for ${locale}, got ${ecoHrefs.length}`);
+        const ecoUrls = ecoHrefs.map((h) => {
+          assert.ok(h, `Empty ecosystem href for ${locale}`);
+          let parsed;
+          assert.doesNotThrow(() => {
+            parsed = new URL(h);
+          }, `Invalid ecosystem href for ${locale}: ${h}`);
+          return parsed;
+        });
+        assert.ok(
+          ecoUrls.every((u) => !/^(?:www\.)?github\.com$/i.test(u.hostname) || !/^\/+Hoshivel\/+sr-demo(?:[/.]|$)/i.test(u.pathname)),
+          `Ecosystem links must not point to private sr-demo repo (${locale}): ${ecoHrefs.join(", ")}`,
+        );
+        assert.ok(ecoHrefs.includes("https://github.com/Hoshivel/sr-mc"), `Missing sr-mc link for ${locale}`);
+        assert.ok(ecoHrefs.includes("https://github.com/Hoshivel/sr-wallpaper"), `Missing sr-wallpaper link for ${locale}`);
+        const ecoDemo = ecoUrls.find((u) => u.origin === "https://demo.sr.hoshivel.com");
+        assert.ok(ecoDemo, `Missing public demo ecosystem link for ${locale}`);
+        assert.equal(ecoDemo.pathname, "/");
+        assert.equal(ecoDemo.searchParams.get("lang"), locale);
+        assert.equal(ecoDemo.searchParams.get("utm_source"), "sr_mini");
+        assert.equal(ecoDemo.searchParams.get("utm_medium"), "in_game");
       }
 
       assert.deepEqual(pageErrors, [], `Unexpected page errors at ${vp.width}px`);

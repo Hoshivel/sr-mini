@@ -1,9 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { extractBuildVersion, extractHtmlAssetRefs } from "./generate-sw.mjs";
 
 const distDir = path.resolve("dist");
 const itchZipPath = path.resolve("dist-itch/sr-mini-itch.zip");
+
+function containsPrivateSrDemoLink(text) {
+  let normalized = text.replace(/\\\//g, "/");
+  // Safely decode percent-encoded ASCII sequences so %2d/%2f cannot bypass the check.
+  normalized = normalized.replace(/(?:%[0-9a-fA-F]{2})+/g, (seq) => {
+    try {
+      return decodeURIComponent(seq);
+    } catch {
+      return seq;
+    }
+  });
+  return /(?:https?:)?\/\/(?:www\.)?github\.com(?::\d+)?\/+Hoshivel\/+sr-demo(?=[/"'`\s?#).]|$)/i.test(normalized);
+}
 
 const required = [
   "index.html",
@@ -54,16 +68,24 @@ if (!zipBuf || zipBuf.length === 0) {
 } else if (zipBuf.length < 22 || zipBuf.readUInt32LE(0) !== 0x04034b50) {
   errors.push("dist-itch/sr-mini-itch.zip is not a valid ZIP archive");
 } else {
-  const entries = listZipEntries(zipBuf);
-  if (!entries.includes("index.html")) {
+  const entries = readZipEntries(zipBuf);
+  const names = entries.map((e) => e.name);
+  if (!names.includes("index.html")) {
     errors.push("dist-itch/sr-mini-itch.zip is missing index.html");
   }
-  if (entries.some((name) => name === "sw.js" || name.endsWith("/sw.js"))) {
+  if (names.some((name) => name === "sw.js" || name.endsWith("/sw.js"))) {
     errors.push("dist-itch/sr-mini-itch.zip must not bundle sw.js");
+  }
+  for (const entry of entries) {
+    if (!/\.(?:html|js|mjs|css|webmanifest|svg)$/i.test(entry.name)) continue;
+    const content = entry.data.toString("utf8");
+    if (containsPrivateSrDemoLink(content)) {
+      errors.push(`dist-itch/sr-mini-itch.zip:${entry.name} links to private repository github.com/Hoshivel/sr-demo`);
+    }
   }
 }
 
-function listZipEntries(buf) {
+function readZipEntries(buf) {
   let eocdOffset = -1;
   const minOffset = Math.max(0, buf.length - 65557);
   for (let i = buf.length - 22; i >= minOffset; i -= 1) {
@@ -75,19 +97,38 @@ function listZipEntries(buf) {
   if (eocdOffset < 0) return [];
   const totalEntries = buf.readUInt16LE(eocdOffset + 10);
   let ptr = buf.readUInt32LE(eocdOffset + 16);
-  const names = [];
+  const entries = [];
   for (let i = 0; i < totalEntries && ptr + 46 <= buf.length; i += 1) {
     if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(ptr + 10);
+    const compSize = buf.readUInt32LE(ptr + 20);
     const nameLen = buf.readUInt16LE(ptr + 28);
     const extraLen = buf.readUInt16LE(ptr + 30);
     const commentLen = buf.readUInt16LE(ptr + 32);
+    const localOffset = buf.readUInt32LE(ptr + 42);
     const nameStart = ptr + 46;
     const nameEnd = nameStart + nameLen;
     if (nameEnd > buf.length) break;
-    names.push(buf.toString("utf8", nameStart, nameEnd));
+    const name = buf.toString("utf8", nameStart, nameEnd);
+    let data = Buffer.alloc(0);
+    if (localOffset + 30 <= buf.length && buf.readUInt32LE(localOffset) === 0x04034b50) {
+      const localNameLen = buf.readUInt16LE(localOffset + 26);
+      const localExtraLen = buf.readUInt16LE(localOffset + 28);
+      const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+      const dataEnd = dataStart + compSize;
+      if (dataEnd <= buf.length) {
+        const raw = buf.subarray(dataStart, dataEnd);
+        if (method === 0) {
+          data = raw;
+        } else if (method === 8) {
+          data = zlib.inflateRawSync(raw);
+        }
+      }
+    }
+    entries.push({ name, data });
     ptr = nameEnd + extraLen + commentLen;
   }
-  return names;
+  return entries;
 }
 
 // Verify every precache entry and locked HTML ref in sw.js matches dist/.
@@ -181,6 +222,9 @@ for (const file of readDirOrEmpty(assetsDir)) {
     if (/\burl\(\s*['"]?(?:https?:)?\/\//i.test(css) || /wss?:\/\//i.test(css)) {
       errors.push(`dist/assets/${file} contains forbidden external or protocol-relative URL`);
     }
+    if (containsPrivateSrDemoLink(css)) {
+      errors.push(`dist/assets/${file} links to private repository github.com/Hoshivel/sr-demo`);
+    }
     const urls = css.match(/https?:\/\/[A-Za-z0-9.-]+/g) ?? [];
     for (const u of urls) {
       if (!allowedOrigins.has(u)) {
@@ -202,6 +246,9 @@ for (const file of readDirOrEmpty(assetsDir)) {
   }
   if (/\bfetch\s*\(/.test(code)) {
     errors.push(`dist/assets/${file} contains forbidden fetch() call`);
+  }
+  if (containsPrivateSrDemoLink(code)) {
+    errors.push(`dist/assets/${file} links to private repository github.com/Hoshivel/sr-demo`);
   }
   const urls = code.match(/https?:\/\/[A-Za-z0-9.-]+/g) ?? [];
   for (const u of urls) {
