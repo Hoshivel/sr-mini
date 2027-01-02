@@ -20,7 +20,7 @@ import type { Locale, Messages } from "./i18n/messages.ts";
 import { SoundEngine } from "./render/audio.ts";
 import { BoardRenderer } from "./render/renderer.ts";
 import { PointerLock, shouldSuppressRepeatedButtonKey } from "./ui/input-guards.ts";
-import { ECOSYSTEM_LINKS, buildDemoUrl, buildOfficialPlayUrl } from "./ui/links.ts";
+import { buildDemoUrl, buildEcosystemLinks, buildOfficialPlayUrl } from "./ui/links.ts";
 import { loadSave, persistSave } from "./ui/storage.ts";
 import type { SaveData } from "./ui/storage.ts";
 
@@ -641,7 +641,7 @@ class SrMiniApp {
     ecoLabel.className = "sr-eco-label";
     ecoLabel.textContent = this.msgs.ctaEcoLabel;
     eco.appendChild(ecoLabel);
-    for (const item of ECOSYSTEM_LINKS) {
+    for (const item of buildEcosystemLinks(this.locale)) {
       const a = document.createElement("a");
       a.href = item.href;
       a.target = "_blank";

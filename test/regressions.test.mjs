@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { STAGES, canCastAt, castElement, createStateFromStage, getPlayer, previewAction } from "../src/engine/index.ts";
 import { PointerLock, shouldSuppressRepeatedButtonKey } from "../src/ui/input-guards.ts";
-import { ECOSYSTEM_LINKS, buildDemoUrl, buildOfficialPlayUrl } from "../src/ui/links.ts";
+import { buildDemoUrl, buildEcosystemLinks, buildOfficialPlayUrl } from "../src/ui/links.ts";
 
 test("createSvgIcon appends path elements to svg root", () => {
   const mainSrc = fs.readFileSync(path.resolve("src/main.ts"), "utf8");
@@ -56,7 +56,7 @@ test("BoardRenderer applies elevation in tileCenter, defines reset(), and aligns
 
 test("check-dist.mjs parses ZIP central directory instead of raw substring scan", () => {
   const scriptSrc = fs.readFileSync(path.resolve("scripts/check-dist.mjs"), "utf8");
-  assert.match(scriptSrc, /function listZipEntries\(/, "check-dist.mjs must parse ZIP central directory");
+  assert.match(scriptSrc, /function readZipEntries\(/, "check-dist.mjs must parse ZIP central directory");
   assert.doesNotMatch(scriptSrc, /zipAscii\.includes\("sw\.js"\)/, "check-dist.mjs must not use raw substring scan");
 });
 
@@ -143,14 +143,22 @@ test("buildOfficialPlayUrl and buildDemoUrl generate valid localized URLs for al
   assert.equal(customDemo.searchParams.get("utm_source"), "custom_src");
   assert.equal(customDemo.searchParams.get("utm_medium"), "readme");
 
-  assert.deepEqual(
-    ECOSYSTEM_LINKS.map((l) => l.href),
-    [
-      "https://github.com/Hoshivel/sr-mc",
-      "https://github.com/Hoshivel/sr-wallpaper",
-      "https://github.com/Hoshivel/sr-demo",
-    ],
-  );
+  for (const locale of Object.keys(expectedOfficialPaths)) {
+    const eco = buildEcosystemLinks(locale);
+    assert.deepEqual(
+      eco.map((l) => l.href),
+      [
+        "https://github.com/Hoshivel/sr-mc",
+        "https://github.com/Hoshivel/sr-wallpaper",
+        buildDemoUrl(locale),
+      ],
+    );
+    assert.ok(eco.every((l) => !/github\.com\/Hoshivel\/sr-demo/i.test(l.href)));
+  }
+
+  const readme = fs.readFileSync(path.resolve("README.md"), "utf8");
+  assert.ok(!/github\.com\/Hoshivel\/sr-demo/i.test(readme), "README must not link to private sr-demo repo");
+  assert.match(readme, /\[sr-demo\]\(https:\/\/demo\.sr\.hoshivel\.com\/\?utm_source=sr_mini&utm_medium=readme\)/);
 });
 
 test("shouldSuppressRepeatedButtonKey blocks repeated Enter/Space while preserving first press", () => {
